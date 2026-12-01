@@ -1,0 +1,6 @@
+{
+  "name": "Cheef Tailors",
+  "description": "Offline-first bilingual Urdu/English Tailor Management System for Cheef Tailors (چیف ٹیلرز) with instant FTS5 search, 12-field measurement register, and authentic slip printing.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
