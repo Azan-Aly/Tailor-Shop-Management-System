@@ -2,28 +2,42 @@ import type {
   CreateSlipInput,
   Customer,
   CustomerHistory,
-  DashboardStats,
-  OrderStatus,
+  SearchPage,
   SearchResult,
   ShopSettings,
   SlipRecord,
   UpdateSlipInput,
 } from '../types/tailor';
 
+export interface BackupStatus {
+  primaryDir: string;
+  secondaryDir: string | null;
+  lastBackupAt: string | null;
+  lastSecondaryBackupAt: string | null;
+  lastSecondaryError: string | null;
+}
+
 interface ElectronBridge {
-  isElectron: boolean;
-  getStats: () => Promise<DashboardStats>;
   getNextSlipNo: () => Promise<string>;
-  searchSlips: (query: string, limit?: number) => Promise<SearchResult[]>;
-  listOrders: (filter?: { status?: string; dueToday?: boolean; limit?: number }) => Promise<SearchResult[]>;
+  searchSlips: (query: string, limit?: number, offset?: number) => Promise<SearchPage<SearchResult>>;
+  listOrders: (filter?: { limit?: number; offset?: number }) => Promise<SearchPage<SearchResult>>;
   getSlip: (orderId: number) => Promise<SlipRecord | null>;
   getSlipBySlipNo: (slipNo: string) => Promise<SlipRecord | null>;
   createSlip: (input: CreateSlipInput) => Promise<SlipRecord>;
   updateSlip: (input: UpdateSlipInput) => Promise<SlipRecord>;
-  updateOrderStatus: (orderId: number, status: OrderStatus) => Promise<SlipRecord>;
   deleteOrder: (orderId: number) => Promise<{ ok: boolean }>;
-  listCustomers: (query?: string) => Promise<Customer[]>;
-  getCustomerHistory: (customerId: number) => Promise<CustomerHistory | null>;
+  deleteCustomer: (customerId: number) => Promise<{ ok: boolean }>;
+  listCustomers: (
+    query?: string,
+    limit?: number,
+    offset?: number
+  ) => Promise<SearchPage<Customer>>;
+  findCustomersByPhone: (phone: string) => Promise<Customer[]>;
+  getCustomerHistory: (
+    customerId: number,
+    limit?: number,
+    offset?: number
+  ) => Promise<CustomerHistory | null>;
   upsertCustomer: (customer: {
     id?: number;
     full_name: string;
@@ -32,8 +46,29 @@ interface ElectronBridge {
   }) => Promise<Customer>;
   getSettings: () => Promise<ShopSettings>;
   updateSettings: (settings: ShopSettings) => Promise<ShopSettings>;
+  getBackupStatus: () => Promise<BackupStatus>;
+  chooseBackupFolder: () => Promise<{ selected: boolean; status: BackupStatus }>;
+  runBackupNow: () => Promise<BackupStatus>;
   exportBackup: () => Promise<{ saved: boolean; filePath?: string }>;
-  printSlip: () => Promise<{ ok: boolean; error?: string }>;
+  restoreBackup: () => Promise<
+    | { restored: false }
+    | {
+        restored: true;
+        customerCount: number;
+        slipCount: number;
+        safetyBackupPath: string;
+      }
+  >;
+  printSlip: (meta?: { slipNo?: string; customerName?: string }) => Promise<{
+    ok: boolean;
+    pdfPath?: string;
+    error?: string;
+  }>;
+  savePdf: (meta?: { slipNo?: string; customerName?: string }) => Promise<{
+    ok: boolean;
+    pdfPath?: string;
+    error?: string;
+  }>;
 }
 
 declare global {
@@ -42,151 +77,116 @@ declare global {
   }
 }
 
-async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(url, {
-    headers: { 'Content-Type': 'application/json' },
-    ...init,
-  });
-  const data = await res.json();
-  if (!res.ok) {
-    throw new Error(data?.error || `Request failed (${res.status})`);
+function getBridge(): ElectronBridge {
+  if (!window.cheefAPI) {
+    throw new Error('The desktop application bridge is unavailable. Restart the app and try again.');
   }
-  return data as T;
+  return window.cheefAPI;
 }
 
 export const tailorApi = {
-  isElectron(): boolean {
-    return Boolean(typeof window !== 'undefined' && window.cheefAPI?.isElectron);
+  getNextSlipNo(): Promise<string> {
+    return getBridge().getNextSlipNo();
   },
 
-  async getStats(): Promise<DashboardStats> {
-    if (window.cheefAPI) return window.cheefAPI.getStats();
-    return requestJson<DashboardStats>('/api/stats');
+  searchSlips(query: string, limit = 60, offset = 0): Promise<SearchPage<SearchResult>> {
+    return getBridge().searchSlips(query, limit, offset);
   },
 
-  async getNextSlipNo(): Promise<string> {
-    if (window.cheefAPI) return window.cheefAPI.getNextSlipNo();
-    const res = await requestJson<{ slip_no: string }>('/api/next-slip-no');
-    return res.slip_no;
+  listOrders(filter?: { limit?: number; offset?: number }): Promise<SearchPage<SearchResult>> {
+    return getBridge().listOrders(filter);
   },
 
-  async searchSlips(query: string, limit = 60): Promise<SearchResult[]> {
-    if (window.cheefAPI) return window.cheefAPI.searchSlips(query, limit);
-    const params = new URLSearchParams({ q: query, limit: String(limit) });
-    return requestJson<SearchResult[]>(`/api/search?${params.toString()}`);
+  getSlip(orderId: number): Promise<SlipRecord | null> {
+    return getBridge().getSlip(orderId);
   },
 
-  async listOrders(filter?: {
-    status?: string;
-    dueToday?: boolean;
-    limit?: number;
-  }): Promise<SearchResult[]> {
-    if (window.cheefAPI) return window.cheefAPI.listOrders(filter);
-    const params = new URLSearchParams();
-    if (filter?.status) params.set('status', filter.status);
-    if (filter?.dueToday) params.set('dueToday', 'true');
-    if (filter?.limit) params.set('limit', String(filter.limit));
-    return requestJson<SearchResult[]>(`/api/orders?${params.toString()}`);
+  getSlipBySlipNo(slipNo: string): Promise<SlipRecord | null> {
+    return getBridge().getSlipBySlipNo(slipNo);
   },
 
-  async getSlip(orderId: number): Promise<SlipRecord | null> {
-    if (window.cheefAPI) return window.cheefAPI.getSlip(orderId);
-    return requestJson<SlipRecord>(`/api/slips/${orderId}`);
+  createSlip(input: CreateSlipInput): Promise<SlipRecord> {
+    return getBridge().createSlip(input);
   },
 
-  async getSlipBySlipNo(slipNo: string): Promise<SlipRecord | null> {
-    if (window.cheefAPI) return window.cheefAPI.getSlipBySlipNo(slipNo);
-    return requestJson<SlipRecord>(`/api/slips/by-no/${encodeURIComponent(slipNo)}`);
-  },
-
-  async createSlip(input: CreateSlipInput): Promise<SlipRecord> {
-    if (window.cheefAPI) return window.cheefAPI.createSlip(input);
-    return requestJson<SlipRecord>('/api/slips', {
-      method: 'POST',
-      body: JSON.stringify(input),
-    });
-  },
-
-  async updateSlip(input: UpdateSlipInput): Promise<SlipRecord> {
-    if (window.cheefAPI) return window.cheefAPI.updateSlip(input);
-    return requestJson<SlipRecord>(`/api/slips/${input.order_id}`, {
-      method: 'PUT',
-      body: JSON.stringify(input),
-    });
-  },
-
-  async updateOrderStatus(orderId: number, status: OrderStatus): Promise<SlipRecord> {
-    if (window.cheefAPI) return window.cheefAPI.updateOrderStatus(orderId, status);
-    return requestJson<SlipRecord>(`/api/orders/${orderId}/status`, {
-      method: 'PATCH',
-      body: JSON.stringify({ status }),
-    });
+  updateSlip(input: UpdateSlipInput): Promise<SlipRecord> {
+    return getBridge().updateSlip(input);
   },
 
   async deleteOrder(orderId: number): Promise<void> {
-    if (window.cheefAPI) {
-      await window.cheefAPI.deleteOrder(orderId);
-      return;
-    }
-    await requestJson(`/api/orders/${orderId}`, { method: 'DELETE' });
+    await getBridge().deleteOrder(orderId);
   },
 
-  async listCustomers(query = ''): Promise<Customer[]> {
-    if (window.cheefAPI) return window.cheefAPI.listCustomers(query);
-    const params = new URLSearchParams();
-    if (query) params.set('q', query);
-    return requestJson<Customer[]>(`/api/customers?${params.toString()}`);
+  async deleteCustomer(customerId: number): Promise<void> {
+    await getBridge().deleteCustomer(customerId);
   },
 
-  async getCustomerHistory(customerId: number): Promise<CustomerHistory | null> {
-    if (window.cheefAPI) return window.cheefAPI.getCustomerHistory(customerId);
-    return requestJson<CustomerHistory>(`/api/customers/${customerId}/history`);
+  listCustomers(query = '', limit = 50, offset = 0): Promise<SearchPage<Customer>> {
+    return getBridge().listCustomers(query, limit, offset);
   },
 
-  async upsertCustomer(customer: {
+  findCustomersByPhone(phone: string): Promise<Customer[]> {
+    return getBridge().findCustomersByPhone(phone);
+  },
+
+  getCustomerHistory(
+    customerId: number,
+    limit = 25,
+    offset = 0
+  ): Promise<CustomerHistory | null> {
+    return getBridge().getCustomerHistory(customerId, limit, offset);
+  },
+
+  upsertCustomer(customer: {
     id?: number;
     full_name: string;
     phone: string;
     address?: string;
   }): Promise<Customer> {
-    if (window.cheefAPI) return window.cheefAPI.upsertCustomer(customer);
-    return requestJson<Customer>('/api/customers', {
-      method: 'POST',
-      body: JSON.stringify(customer),
-    });
+    return getBridge().upsertCustomer(customer);
   },
 
-  async getSettings(): Promise<ShopSettings> {
-    if (window.cheefAPI) return window.cheefAPI.getSettings();
-    return requestJson<ShopSettings>('/api/settings');
+  getSettings(): Promise<ShopSettings> {
+    return getBridge().getSettings();
   },
 
-  async updateSettings(settings: ShopSettings): Promise<ShopSettings> {
-    if (window.cheefAPI) return window.cheefAPI.updateSettings(settings);
-    return requestJson<ShopSettings>('/api/settings', {
-      method: 'PUT',
-      body: JSON.stringify(settings),
-    });
+  updateSettings(settings: ShopSettings): Promise<ShopSettings> {
+    return getBridge().updateSettings(settings);
   },
 
-  async exportBackup(): Promise<{ saved: boolean; filePath?: string }> {
-    if (window.cheefAPI) return window.cheefAPI.exportBackup();
-    const data = await requestJson<Record<string, unknown>>('/api/export');
-    const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `cheef_tailors_backup_${new Date().toISOString().slice(0, 10)}.json`;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    URL.revokeObjectURL(url);
-    return { saved: true };
+  getBackupStatus(): Promise<BackupStatus> {
+    return getBridge().getBackupStatus();
   },
 
-  async printSlip(): Promise<void> {
-    if (typeof window !== 'undefined') {
-      window.print();
+  chooseBackupFolder(): Promise<{ selected: boolean; status: BackupStatus }> {
+    return getBridge().chooseBackupFolder();
+  },
+
+  runBackupNow(): Promise<BackupStatus> {
+    return getBridge().runBackupNow();
+  },
+
+  exportBackup(): Promise<{ saved: boolean; filePath?: string }> {
+    return getBridge().exportBackup();
+  },
+
+  restoreBackup(): ReturnType<ElectronBridge['restoreBackup']> {
+    return getBridge().restoreBackup();
+  },
+
+  async printSlip(meta?: { slipNo?: string; customerName?: string }): Promise<{ pdfPath?: string }> {
+    const result = await getBridge().printSlip(meta);
+    if (!result.ok) {
+      throw new Error(result.error || 'Unable to print the slip.');
     }
+    return { pdfPath: result.pdfPath };
+  },
+
+  async savePdf(meta?: { slipNo?: string; customerName?: string }): Promise<{ pdfPath?: string }> {
+    const result = await getBridge().savePdf(meta);
+    if (!result.ok) {
+      throw new Error(result.error || 'Unable to save PDF.');
+    }
+    return { pdfPath: result.pdfPath };
   },
 };

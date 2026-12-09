@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
-import { FilePlus2, Phone, Search, User } from 'lucide-react';
+import { ChevronLeft, ChevronRight, FilePlus2, Phone, Search, Trash2, User } from 'lucide-react';
+import { toast } from 'sonner';
 import { tailorApi } from '../lib/api';
 import {
   MEASUREMENT_SPECS,
@@ -7,7 +8,6 @@ import {
   type CustomerHistory,
   type MeasurementFields,
 } from '../types/tailor';
-import { StatusInlineLabel } from './StatusControl';
 
 interface CustomersDirectoryProps {
   onOpenSlip: (orderId: number) => void;
@@ -15,48 +15,100 @@ interface CustomersDirectoryProps {
     customer: Customer,
     latestMeasurements: MeasurementFields | null
   ) => void;
+  onCustomerDeleted?: () => void;
 }
 
 export function CustomersDirectory({
   onOpenSlip,
   onCreateSlipForCustomer,
+  onCustomerDeleted,
 }: CustomersDirectoryProps) {
   const [query, setQuery] = useState('');
+  const [page, setPage] = useState(0);
+  const [hasMore, setHasMore] = useState(false);
+  const [totalCount, setTotalCount] = useState(0);
+  const [historyPage, setHistoryPage] = useState(0);
   const [customers, setCustomers] = useState<Customer[]>([]);
   const [loading, setLoading] = useState(true);
   const [selectedHistory, setSelectedHistory] = useState<CustomerHistory | null>(null);
   const [historyLoading, setHistoryLoading] = useState(false);
+  const [deleting, setDeleting] = useState(false);
 
   useEffect(() => {
     let active = true;
     setLoading(true);
     const timer = setTimeout(() => {
       tailorApi
-        .listCustomers(query)
-        .then((rows) => {
+        .listCustomers(query, 50, page * 50)
+        .then((result) => {
           if (active) {
-            setCustomers(rows);
+            setCustomers(result.items);
+            setHasMore(result.hasMore);
+            setTotalCount(result.totalCount);
             setLoading(false);
           }
         })
-        .catch(() => {
-          if (active) setLoading(false);
+        .catch((cause: unknown) => {
+          if (active) {
+            toast.error(cause instanceof Error ? cause.message : 'Unable to load customers.');
+            setLoading(false);
+          }
         });
     }, 60);
     return () => {
       active = false;
       clearTimeout(timer);
     };
-  }, [query]);
+  }, [query, page]);
 
-  async function handleSelectCustomer(customerId: number) {
+  async function handleSelectCustomer(customerId: number, requestedPage = 0) {
     setHistoryLoading(true);
+    setHistoryPage(requestedPage);
     try {
-      const history = await tailorApi.getCustomerHistory(customerId);
+      const history = await tailorApi.getCustomerHistory(customerId, 25, requestedPage * 25);
       setSelectedHistory(history);
+    } catch (cause) {
+      toast.error(cause instanceof Error ? cause.message : 'Unable to load customer history.');
     } finally {
       setHistoryLoading(false);
     }
+  }
+
+  async function executeDeleteCustomer(customerId: number, customerName: string) {
+    if (deleting) return;
+    setDeleting(true);
+    try {
+      await tailorApi.deleteCustomer(customerId);
+      setCustomers((prev) => prev.filter((c) => c.id !== customerId));
+      setTotalCount((prev) => Math.max(0, prev - 1));
+      setSelectedHistory(null);
+      toast.success(`Deleted ${customerName}`);
+      onCustomerDeleted?.();
+    } catch (cause) {
+      toast.error(cause instanceof Error ? cause.message : 'Unable to delete customer.');
+    } finally {
+      setDeleting(false);
+    }
+  }
+
+  function promptDeleteCustomer() {
+    if (!selectedHistory) return;
+    const { id, full_name } = selectedHistory.customer;
+    toast(`Delete ${full_name}?`, {
+      id: `delete-customer-${id}`,
+      description: 'This will permanently remove the customer and all of their saved slips.',
+      duration: Infinity,
+      action: {
+        label: 'Confirm Delete',
+        onClick: () => {
+          void executeDeleteCustomer(id, full_name);
+        },
+      },
+      cancel: {
+        label: 'Cancel',
+        onClick: () => {},
+      },
+    });
   }
 
   return (
@@ -78,8 +130,11 @@ export function CustomersDirectory({
             <input
               type="text"
               value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder="Filter name or phone..."
+              onChange={(e) => {
+                setQuery(e.target.value);
+                setPage(0);
+              }}
+              placeholder="Filter name, phone, or slip #..."
               className="w-full pl-8 pr-3 py-1.5 text-xs border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-emerald-700"
             />
           </div>
@@ -110,12 +165,6 @@ export function CustomersDirectory({
                     </div>
                     <div className="text-xs text-slate-500 mt-0.5 flex items-center gap-2">
                       <span className="font-mono tabular-nums">{c.phone}</span>
-                      {c.address && (
-                        <>
-                          <span aria-hidden="true">·</span>
-                          <span className="truncate">{c.address}</span>
-                        </>
-                      )}
                     </div>
                   </div>
 
@@ -130,6 +179,36 @@ export function CustomersDirectory({
                 </button>
               );
             })}
+          </div>
+        )}
+        {!loading && customers.length > 0 && (
+          <div className="flex items-center justify-between border-t border-slate-200 px-4 py-2.5">
+            <span className="text-xs text-slate-500">
+              Page <span className="font-mono tabular-nums">{page + 1}</span>
+              <span className="mx-1.5 text-slate-300">·</span>
+              Showing <span className="font-mono tabular-nums">{page * 50 + 1}–{page * 50 + customers.length}</span> of{' '}
+              <span className="font-mono tabular-nums">{totalCount}</span>
+            </span>
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={() => setPage((current) => current - 1)}
+                disabled={page === 0}
+                className="inline-flex items-center gap-1 rounded border border-slate-300 px-2.5 py-1 text-xs disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                <ChevronLeft className="h-3.5 w-3.5" />
+                Previous
+              </button>
+              <button
+                type="button"
+                onClick={() => setPage((current) => current + 1)}
+                disabled={!hasMore}
+                className="inline-flex items-center gap-1 rounded border border-slate-300 px-2.5 py-1 text-xs disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                Next
+                <ChevronRight className="h-3.5 w-3.5" />
+              </button>
+            </div>
           </div>
         )}
       </div>
@@ -159,24 +238,33 @@ export function CustomersDirectory({
                   <Phone className="w-3.5 h-3.5 text-slate-400" />
                   <span>{selectedHistory.customer.phone}</span>
                 </div>
-                {selectedHistory.customer.address && (
-                  <p className="text-xs text-slate-500 mt-1">{selectedHistory.customer.address}</p>
-                )}
               </div>
 
-              <button
-                type="button"
-                onClick={() =>
-                  onCreateSlipForCustomer(
-                    selectedHistory.customer,
-                    selectedHistory.latestMeasurements
-                  )
-                }
-                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-white bg-emerald-800 hover:bg-emerald-900 rounded-md whitespace-nowrap shrink-0"
-              >
-                <FilePlus2 className="w-3.5 h-3.5" />
-                <span>New Slip (Reuse Fit)</span>
-              </button>
+              <div className="flex items-center justify-end gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() =>
+                    onCreateSlipForCustomer(
+                      selectedHistory.customer,
+                      selectedHistory.latestMeasurements
+                    )
+                  }
+                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-white bg-emerald-800 hover:bg-emerald-900 rounded-md whitespace-nowrap"
+                >
+                  <FilePlus2 className="w-3.5 h-3.5" />
+                  <span>New Slip (Reuse Fit)</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={promptDeleteCustomer}
+                  disabled={deleting}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-red-700 hover:text-red-900 bg-white hover:bg-red-50 border border-red-200 rounded-md whitespace-nowrap disabled:opacity-50"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>{deleting ? 'Deleting...' : 'Delete'}</span>
+                </button>
+              </div>
             </div>
 
             {/* Latest Saved Measurements */}
@@ -216,7 +304,7 @@ export function CustomersDirectory({
             {/* Order History */}
             <div className="pt-4 border-t border-slate-200">
               <h3 className="text-xs font-semibold text-slate-800 mb-2">
-                Order History ({selectedHistory.orders.length})
+                Order History
               </h3>
               <div className="divide-y divide-slate-100 border border-slate-200 rounded-md overflow-hidden">
                 {selectedHistory.orders.map((item) => (
@@ -243,10 +331,40 @@ export function CustomersDirectory({
                         {item.order.stitching_details || 'No stitching notes'}
                       </div>
                     </div>
-                    <StatusInlineLabel status={item.order.status} />
                   </button>
                 ))}
               </div>
+              {selectedHistory.orders.length > 0 && (
+                <div className="flex items-center justify-between pt-2.5">
+                  <span className="text-xs text-slate-500">
+                    Page <span className="font-mono tabular-nums">{historyPage + 1}</span>
+                  </span>
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        handleSelectCustomer(selectedHistory.customer.id, historyPage - 1)
+                      }
+                      disabled={historyPage === 0 || historyLoading}
+                      className="inline-flex items-center gap-1 rounded border border-slate-300 px-2 py-1 text-xs disabled:cursor-not-allowed disabled:opacity-40"
+                    >
+                      <ChevronLeft className="h-3.5 w-3.5" />
+                      Previous
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        handleSelectCustomer(selectedHistory.customer.id, historyPage + 1)
+                      }
+                      disabled={!selectedHistory.hasMore || historyLoading}
+                      className="inline-flex items-center gap-1 rounded border border-slate-300 px-2 py-1 text-xs disabled:cursor-not-allowed disabled:opacity-40"
+                    >
+                      Next
+                      <ChevronRight className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
           </div>
         )}

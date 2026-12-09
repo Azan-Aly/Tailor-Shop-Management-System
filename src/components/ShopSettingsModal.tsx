@@ -1,5 +1,7 @@
-import { useState, type FormEvent } from 'react';
-import { X } from 'lucide-react';
+import { useEffect, useState, type FormEvent } from 'react';
+import { FolderOpen, HardDrive, RefreshCw, X } from 'lucide-react';
+import { toast } from 'sonner';
+import { tailorApi, type BackupStatus } from '../lib/api';
 import type { ShopSettings } from '../types/tailor';
 
 interface ShopSettingsModalProps {
@@ -11,6 +13,51 @@ interface ShopSettingsModalProps {
 export function ShopSettingsModal({ settings, onClose, onSave }: ShopSettingsModalProps) {
   const [form, setForm] = useState<ShopSettings>(settings);
   const [saving, setSaving] = useState(false);
+  const [backupStatus, setBackupStatus] = useState<BackupStatus | null>(null);
+  const [backingUp, setBackingUp] = useState(false);
+
+  useEffect(() => {
+    tailorApi
+      .getBackupStatus()
+      .then(setBackupStatus)
+      .catch(() => undefined);
+  }, []);
+
+  async function handleChooseFolder() {
+    try {
+      setBackingUp(true);
+      const res = await tailorApi.chooseBackupFolder();
+      setBackupStatus(res.status);
+      if (res.selected) {
+        if (res.status.lastSecondaryError) {
+          toast.error(`Backup folder saved, but backup failed: ${res.status.lastSecondaryError}`);
+        } else {
+          toast.success(`Backup saved to ${res.status.secondaryDir}`);
+        }
+      }
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'Unable to set backup folder.');
+    } finally {
+      setBackingUp(false);
+    }
+  }
+
+  async function handleBackupNow() {
+    try {
+      setBackingUp(true);
+      const status = await tailorApi.runBackupNow();
+      setBackupStatus(status);
+      if (status.lastSecondaryError) {
+        toast.warning(`Local backup saved, but D: folder failed: ${status.lastSecondaryError}`);
+      } else {
+        toast.success('Database backup completed.');
+      }
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'Backup failed.');
+    } finally {
+      setBackingUp(false);
+    }
+  }
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
@@ -171,6 +218,53 @@ export function ShopSettingsModal({ settings, onClose, onSave }: ShopSettingsMod
               onChange={(e) => setForm({ ...form, footer_note_ur: e.target.value })}
               className="w-full px-3 py-1.5 text-sm font-urdu border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-emerald-700"
             />
+          </div>
+
+          <div className="rounded-md border border-slate-200 bg-slate-50 p-3 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-800">
+                <HardDrive className="w-3.5 h-3.5 text-emerald-700" />
+                <span>Automatic Daily Backup</span>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={handleChooseFolder}
+                  disabled={backingUp}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-slate-700 bg-white border border-slate-300 rounded hover:bg-slate-100 disabled:opacity-50"
+                >
+                  <FolderOpen className="w-3 h-3" />
+                  <span>Choose Folder</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleBackupNow}
+                  disabled={backingUp}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-emerald-800 bg-emerald-50 border border-emerald-200 rounded hover:bg-emerald-100 disabled:opacity-50"
+                >
+                  <RefreshCw className={`w-3 h-3 ${backingUp ? 'animate-spin' : ''}`} />
+                  <span>{backingUp ? 'Backing up...' : 'Backup Now'}</span>
+                </button>
+              </div>
+            </div>
+
+            <div className="text-[11px] text-slate-600 space-y-0.5">
+              <div className="truncate" title={backupStatus?.secondaryDir ?? undefined}>
+                <span className="font-medium text-slate-700">Drive Folder:</span>{' '}
+                {backupStatus?.secondaryDir || 'Not set (click Choose Folder, e.g. D:\\ChiefTailorsBackups)'}
+              </div>
+              {backupStatus?.lastBackupAt && (
+                <div>
+                  <span className="font-medium text-slate-700">Last Backup:</span>{' '}
+                  {new Date(backupStatus.lastBackupAt).toLocaleString()}
+                </div>
+              )}
+              {backupStatus?.lastSecondaryError && (
+                <div className="text-red-600 font-medium">
+                  Secondary folder error: {backupStatus.lastSecondaryError}
+                </div>
+              )}
+            </div>
           </div>
 
           <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-200">

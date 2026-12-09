@@ -45,7 +45,7 @@
 @media print {
   @page {
     size: A5 portrait;
-    margin: 6mm;
+    margin: 3mm;
   }
 
   html,
@@ -73,13 +73,29 @@
     border: none !important;
   }
 
+  .print-only-container > * + * {
+    margin-top: 0 !important;
+  }
+
   .print-slip-sheet {
     width: 100% !important;
     max-width: 100% !important;
+    height: 203mm !important;
+    display: flex !important;
+    flex-direction: column !important;
     border: none !important;
     box-shadow: none !important;
-    padding: 4mm !important;
+    margin: 0 !important;
+    padding: 1.5mm 2mm !important;
     page-break-inside: avoid;
+    break-inside: avoid;
+    page-break-after: always;
+    break-after: page;
+  }
+
+  .print-slip-sheet:last-child {
+    page-break-after: auto;
+    break-after: auto;
   }
 
   .print-slip-sheet input,
