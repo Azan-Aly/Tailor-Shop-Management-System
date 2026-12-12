@@ -126,8 +126,12 @@ export function CustomersDirectory({
           </div>
 
           <div className="relative w-full sm:w-64">
+            <label htmlFor="customer-directory-search" className="sr-only">
+              Search customers
+            </label>
             <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
             <input
+              id="customer-directory-search"
               type="text"
               value={query}
               onChange={(e) => {

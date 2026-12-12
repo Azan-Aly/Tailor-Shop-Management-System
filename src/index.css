@@ -41,6 +41,19 @@
   }
 }
 
+:focus-visible {
+  outline: 2px solid #047857 !important;
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    scroll-behavior: auto !important;
+  }
+}
+
 /* Exact Bilingual Urdu/English Slip Print Styles */
 @media print {
   @page {

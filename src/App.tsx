@@ -311,6 +311,7 @@ export default function App() {
             <button
               type="button"
               onClick={handleCreateNewSlip}
+              aria-current={view === 'new-slip' ? 'page' : undefined}
               className={`w-full flex items-center justify-between px-3 py-2.5 rounded-md text-xs font-semibold transition-colors whitespace-nowrap ${
                 view === 'new-slip'
                   ? 'bg-emerald-800 text-white'
@@ -334,6 +335,7 @@ export default function App() {
             <button
               type="button"
               onClick={() => setView('register')}
+              aria-current={view === 'register' ? 'page' : undefined}
               className={`w-full flex items-center justify-between px-3 py-2.5 rounded-md text-xs font-semibold transition-colors whitespace-nowrap ${
                 view === 'register'
                   ? 'bg-emerald-800 text-white'
@@ -357,6 +359,7 @@ export default function App() {
             <button
               type="button"
               onClick={() => setView('customers')}
+              aria-current={view === 'customers' ? 'page' : undefined}
               className={`w-full flex items-center justify-between px-3 py-2.5 rounded-md text-xs font-semibold transition-colors whitespace-nowrap ${
                 view === 'customers'
                   ? 'bg-emerald-800 text-white'
