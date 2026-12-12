@@ -546,7 +546,7 @@ export default function App() {
           )}
         </main>
       </div>
-      </div>
+    </div>
 
       {showSettings && (
         <ShopSettingsModal

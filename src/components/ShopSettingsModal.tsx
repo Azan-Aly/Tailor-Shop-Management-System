@@ -94,6 +94,8 @@ export function ShopSettingsModal({ settings, onClose, onSave }: ShopSettingsMod
     try {
       await onSave(form);
       onClose();
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'Unable to save shop settings.');
     } finally {
       setSaving(false);
     }
