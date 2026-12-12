@@ -834,8 +834,8 @@ export function SlipWorkspace({
           {/* Card 2: 12 Measurements Grid (4x3 — all visible at once without scrolling) */}
           <section className="bg-white border border-slate-200 rounded-lg p-4">
             <div className="flex items-center justify-between mb-2.5">
-              <h2 className="font-display text-xs font-bold uppercase tracking-wide text-slate-700">
-                Measurements (12 Fields — Press Enter or ↑/↓ to move)
+              <h2 className="font-display text-xs font-bold tracking-wide text-slate-700">
+                Measurements 
               </h2>
               <span className="font-urdu text-sm font-bold text-[#28316D]" dir="rtl">
                 پیمائش
