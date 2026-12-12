@@ -50,6 +50,7 @@ export function ShopSettingsModal({ settings, onClose, onSave }: ShopSettingsMod
   }
 
   async function handleChooseFolder() {
+    if (backingUp) return;
     try {
       setBackingUp(true);
       const res = await tailorApi.chooseBackupFolder();
@@ -69,6 +70,7 @@ export function ShopSettingsModal({ settings, onClose, onSave }: ShopSettingsMod
   }
 
   async function handleBackupNow() {
+    if (backingUp) return;
     try {
       setBackingUp(true);
       const status = await tailorApi.runBackupNow();
@@ -87,6 +89,7 @@ export function ShopSettingsModal({ settings, onClose, onSave }: ShopSettingsMod
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
+    if (saving) return;
     setSaving(true);
     try {
       await onSave(form);
@@ -268,7 +271,7 @@ export function ShopSettingsModal({ settings, onClose, onSave }: ShopSettingsMod
                 <button
                   type="button"
                   onClick={handleChooseFolder}
-                  disabled={backingUp}
+                  aria-disabled={backingUp}
                   className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-slate-700 bg-white border border-slate-300 rounded hover:bg-slate-100 disabled:opacity-50"
                 >
                   <FolderOpen className="w-3 h-3" />
@@ -277,7 +280,7 @@ export function ShopSettingsModal({ settings, onClose, onSave }: ShopSettingsMod
                 <button
                   type="button"
                   onClick={handleBackupNow}
-                  disabled={backingUp}
+                  aria-disabled={backingUp}
                   className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-emerald-800 bg-emerald-50 border border-emerald-200 rounded hover:bg-emerald-100 disabled:opacity-50"
                 >
                   <RefreshCw className={`w-3 h-3 ${backingUp ? 'animate-spin' : ''}`} />
@@ -315,7 +318,7 @@ export function ShopSettingsModal({ settings, onClose, onSave }: ShopSettingsMod
             </button>
             <button
               type="submit"
-              disabled={saving}
+              aria-disabled={saving}
               className="px-4 py-2 text-xs font-medium text-white bg-emerald-800 rounded-md hover:bg-emerald-900 disabled:opacity-50 whitespace-nowrap shrink-0"
             >
               {saving ? 'Saving...' : 'Save Settings'}

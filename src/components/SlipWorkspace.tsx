@@ -463,6 +463,7 @@ export function SlipWorkspace({
   }
 
   async function handleSavePdf() {
+    if (saving) return;
     try {
       const res = await tailorApi.savePdf({
         slipNo: slipNo.trim() || 'Slip',
@@ -601,7 +602,7 @@ export function SlipWorkspace({
           <button
             type="button"
             onClick={() => handleSave(false)}
-            disabled={saving}
+            aria-disabled={saving}
             className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-white bg-emerald-800 hover:bg-emerald-900 rounded-md disabled:opacity-50 transition-colors whitespace-nowrap shrink-0"
           >
             <Save className="w-3.5 h-3.5" />
@@ -611,7 +612,7 @@ export function SlipWorkspace({
           <button
             type="button"
             onClick={() => handleSave(true)}
-            disabled={saving}
+            aria-disabled={saving}
             className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-white bg-[#28316D] hover:bg-[#1e2554] rounded-md disabled:opacity-50 transition-colors whitespace-nowrap shrink-0"
           >
             <Printer className="w-3.5 h-3.5" />
@@ -621,7 +622,7 @@ export function SlipWorkspace({
           <button
             type="button"
             onClick={handleSavePdf}
-            disabled={saving}
+            aria-disabled={saving}
             className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md disabled:opacity-50 transition-colors whitespace-nowrap shrink-0"
             title="Save A5 PDF with Slip # and Customer Name"
           >
