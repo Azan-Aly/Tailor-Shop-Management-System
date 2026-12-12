@@ -171,6 +171,7 @@ export function PhysicalSlipSheet({
               {interactive && handlers ? (
                 <>
                   <input
+                    aria-label="Slip number"
                     type="text"
                     value={slipNo}
                     onChange={(e) => handlers.onSlipNoChange(e.target.value)}
@@ -196,6 +197,7 @@ export function PhysicalSlipSheet({
               {interactive && handlers ? (
                 <>
                   <input
+                    aria-label="Order date"
                     type="date"
                     value={orderDate}
                     onChange={(e) => handlers.onOrderDateChange(e.target.value)}
@@ -220,6 +222,7 @@ export function PhysicalSlipSheet({
               {interactive && handlers ? (
                 <>
                   <input
+                    aria-label="Return date"
                     type="date"
                     value={returnDate}
                     onChange={(e) => handlers.onReturnDateChange(e.target.value)}
@@ -248,6 +251,7 @@ export function PhysicalSlipSheet({
               <>
                 <div className="no-print flex-1 grid grid-cols-12 gap-2 items-center" dir="ltr">
                   <input
+                    aria-label="Customer name"
                     ref={handlers.nameInputRef}
                     type="text"
                     value={customerName}
@@ -258,6 +262,7 @@ export function PhysicalSlipSheet({
                     className="col-span-5 text-xs font-semibold text-slate-950 bg-transparent focus:outline-none focus:bg-slate-50 px-1"
                   />
                   <input
+                    aria-label="Customer phone"
                     type="text"
                     value={customerPhone}
                     onChange={(e) => handlers.onCustomerPhoneChange(e.target.value)}
@@ -265,6 +270,7 @@ export function PhysicalSlipSheet({
                     className="col-span-3 font-mono text-xs font-semibold text-slate-900 bg-transparent focus:outline-none focus:bg-slate-50 px-1 tabular-nums border-l border-slate-300"
                   />
                   <input
+                    aria-label="Customer address"
                     type="text"
                     value={customerAddress}
                     onChange={(e) => handlers.onCustomerAddressChange(e.target.value)}
@@ -363,6 +369,7 @@ export function PhysicalSlipSheet({
                   {interactive && handlers ? (
                     <>
                       <input
+                        aria-label={`${spec.en} measurement`}
                         id={`slip-m-${spec.key}`}
                         ref={(el) => {
                           if (handlers.measurementInputRefs) {
@@ -402,6 +409,7 @@ export function PhysicalSlipSheet({
               {interactive && handlers ? (
                 <>
                   <textarea
+                    aria-label="Stitching details"
                     ref={handlers.detailsRef}
                     value={stitchingDetails}
                     onChange={(e) => handlers.onStitchingDetailsChange(e.target.value)}
@@ -449,6 +457,7 @@ export function PhysicalSlipSheet({
                 {interactive && handlers ? (
                   <>
                     <input
+                      aria-label="Total amount"
                       type="number"
                       min="0"
                       step="50"
@@ -478,6 +487,7 @@ export function PhysicalSlipSheet({
                 {interactive && handlers ? (
                   <>
                     <input
+                      aria-label="Advance paid"
                       type="number"
                       min="0"
                       step="50"

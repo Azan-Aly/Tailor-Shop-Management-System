@@ -573,6 +573,7 @@ export function SlipWorkspace({
           <button
             type="button"
             onClick={() => setShowPreview((v) => !v)}
+            aria-pressed={showPreview}
             className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md border transition-colors whitespace-nowrap shrink-0 ${
               showPreview
                 ? 'bg-slate-900 text-white border-slate-900'
@@ -586,6 +587,7 @@ export function SlipWorkspace({
           <button
             type="button"
             onClick={() => setDualCopyPrint((v) => !v)}
+            aria-pressed={dualCopyPrint}
             className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md border transition-colors whitespace-nowrap shrink-0 ${
               dualCopyPrint
                 ? 'bg-slate-900 text-white border-slate-900'
@@ -714,6 +716,9 @@ export function SlipWorkspace({
                   id="form-cust-name"
                   ref={nameInputRef}
                   type="text"
+                  name="customer-name"
+                  autoComplete="name"
+                  required
                   value={fullName}
                   onChange={(e) => {
                     setFullName(e.target.value);
@@ -782,7 +787,11 @@ export function SlipWorkspace({
                   id="form-cust-phone"
                   ref={phoneInputRef}
                   type="text"
+                  name="customer-phone"
+                  autoComplete="tel"
                   inputMode="numeric"
+                  required
+                  aria-invalid={phone.trim() !== '' && !isValidPhoneDigits(phone)}
                   value={phone}
                   onChange={(e) => setPhone(e.target.value)}
                   onKeyDown={(e) => {
@@ -870,8 +879,14 @@ export function SlipWorkspace({
                       onKeyDown={(e) => handleMeasurementKeyDown(idx, e)}
                       placeholder={spec.placeholder}
                       aria-invalid={isInvalid}
+                      aria-describedby={isInvalid ? `slip-m-${spec.key}-error` : undefined}
                       className="w-full font-mono text-base font-bold text-slate-950 bg-transparent focus:outline-none tabular-nums placeholder:text-slate-300"
                     />
+                    {isInvalid && (
+                      <span id={`slip-m-${spec.key}-error`} className="sr-only">
+                        Enter numbers only
+                      </span>
+                    )}
                   </div>
                 );
               })}
