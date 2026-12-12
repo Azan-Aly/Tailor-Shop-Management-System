@@ -101,11 +101,17 @@ export function OrdersRegister({
               {orders.map((row) => (
                 <tr
                   key={row.order_id}
-                  onClick={() => onOpenSlip(row.order_id)}
-                  className="hover:bg-slate-50/90 cursor-pointer transition-colors"
+                  className="hover:bg-slate-50/90 transition-colors"
                 >
                   <td className="py-2.5 px-4 font-mono font-bold text-slate-950 tabular-nums whitespace-nowrap">
-                    #{row.slip_no}
+                    <button
+                      type="button"
+                      onClick={() => onOpenSlip(row.order_id)}
+                      className="rounded text-left underline-offset-2 hover:underline"
+                      aria-label={`Open Slip #${row.slip_no} for ${row.full_name}`}
+                    >
+                      #{row.slip_no}
+                    </button>
                   </td>
                   <td className="py-2.5 px-4 font-medium text-slate-900 max-w-[260px] truncate">
                     {row.full_name}
@@ -123,7 +129,6 @@ export function OrdersRegister({
                   </td>
                   <td
                     className="py-2.5 px-4 text-right whitespace-nowrap"
-                    onClick={(event) => event.stopPropagation()}
                   >
                     <div className="inline-flex items-center gap-1.5">
                       <button

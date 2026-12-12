@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
 import { FolderOpen, HardDrive, RefreshCw, X } from 'lucide-react';
 import { toast } from 'sonner';
 import { tailorApi, type BackupStatus } from '../lib/api';
@@ -15,13 +15,39 @@ export function ShopSettingsModal({ settings, onClose, onSave }: ShopSettingsMod
   const [saving, setSaving] = useState(false);
   const [backupStatus, setBackupStatus] = useState<BackupStatus | null>(null);
   const [backingUp, setBackingUp] = useState(false);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const closeButtonRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
     tailorApi
       .getBackupStatus()
       .then(setBackupStatus)
       .catch(() => undefined);
+    closeButtonRef.current?.focus();
   }, []);
+
+  function handleDialogKeyDown(e: KeyboardEvent<HTMLDivElement>) {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      onClose();
+      return;
+    }
+    if (e.key !== 'Tab') return;
+
+    const focusable = dialogRef.current?.querySelectorAll<HTMLElement>(
+      'button:not([disabled]), input:not([disabled]), textarea:not([disabled]), select:not([disabled]), [href], [tabindex]:not([tabindex="-1"])'
+    );
+    if (!focusable?.length) return;
+    const first = focusable[0];
+    const last = focusable[focusable.length - 1];
+    if (e.shiftKey && document.activeElement === first) {
+      e.preventDefault();
+      last.focus();
+    } else if (!e.shiftKey && document.activeElement === last) {
+      e.preventDefault();
+      first.focus();
+    }
+  }
 
   async function handleChooseFolder() {
     try {
@@ -72,10 +98,12 @@ export function ShopSettingsModal({ settings, onClose, onSave }: ShopSettingsMod
 
   return (
     <div
+      ref={dialogRef}
       className="no-print fixed inset-0 z-50 bg-slate-950/40 flex items-center justify-center p-4"
       role="dialog"
       aria-modal="true"
       aria-labelledby="shop-settings-title"
+      onKeyDown={handleDialogKeyDown}
     >
       <div className="bg-white border border-slate-200 rounded-lg w-full max-w-xl shadow-lg overflow-hidden">
         <div className="flex items-center justify-between px-5 py-3.5 border-b border-slate-200">
@@ -90,6 +118,7 @@ export function ShopSettingsModal({ settings, onClose, onSave }: ShopSettingsMod
           <button
             type="button"
             onClick={onClose}
+            ref={closeButtonRef}
             className="p-1.5 text-slate-500 hover:text-slate-900 rounded hover:bg-slate-100"
             aria-label="Close settings"
           >
@@ -100,10 +129,11 @@ export function ShopSettingsModal({ settings, onClose, onSave }: ShopSettingsMod
         <form onSubmit={handleSubmit} className="p-5 space-y-3.5 max-h-[82vh] overflow-y-auto">
           <div className="grid grid-cols-2 gap-4">
             <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">
+              <label htmlFor="settings-shop-name-en" className="block text-xs font-medium text-slate-700 mb-1">
                 Shop Name (English)
               </label>
               <input
+                id="settings-shop-name-en"
                 type="text"
                 value={form.shop_name_en}
                 onChange={(e) => setForm({ ...form, shop_name_en: e.target.value })}
@@ -113,10 +143,11 @@ export function ShopSettingsModal({ settings, onClose, onSave }: ShopSettingsMod
             </div>
 
             <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">
+              <label htmlFor="settings-shop-name-ur" className="block text-xs font-medium text-slate-700 mb-1">
                 Shop Name (Urdu)
               </label>
               <input
+                id="settings-shop-name-ur"
                 type="text"
                 dir="rtl"
                 value={form.shop_name_ur}
@@ -129,10 +160,11 @@ export function ShopSettingsModal({ settings, onClose, onSave }: ShopSettingsMod
 
           <div className="grid grid-cols-2 gap-4">
             <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">
+              <label htmlFor="settings-proprietor" className="block text-xs font-medium text-slate-700 mb-1">
                 Proprietor (پروپرائیٹر)
               </label>
               <input
+                id="settings-proprietor"
                 type="text"
                 dir="rtl"
                 value={form.proprietor_name}
@@ -142,10 +174,11 @@ export function ShopSettingsModal({ settings, onClose, onSave }: ShopSettingsMod
             </div>
 
             <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">
+              <label htmlFor="settings-executive" className="block text-xs font-medium text-slate-700 mb-1">
                 Chief Executive (چیف ایگزیکٹو)
               </label>
               <input
+                id="settings-executive"
                 type="text"
                 dir="rtl"
                 value={form.executive_name}
@@ -157,10 +190,11 @@ export function ShopSettingsModal({ settings, onClose, onSave }: ShopSettingsMod
 
           <div className="grid grid-cols-2 gap-4">
             <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">
+              <label htmlFor="settings-phone-primary" className="block text-xs font-medium text-slate-700 mb-1">
                 Primary Phone
               </label>
               <input
+                id="settings-phone-primary"
                 type="text"
                 value={form.phone_primary}
                 onChange={(e) => setForm({ ...form, phone_primary: e.target.value })}
@@ -169,10 +203,11 @@ export function ShopSettingsModal({ settings, onClose, onSave }: ShopSettingsMod
             </div>
 
             <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">
+              <label htmlFor="settings-phone-secondary" className="block text-xs font-medium text-slate-700 mb-1">
                 Secondary Phone
               </label>
               <input
+                id="settings-phone-secondary"
                 type="text"
                 value={form.phone_secondary}
                 onChange={(e) => setForm({ ...form, phone_secondary: e.target.value })}
@@ -182,10 +217,11 @@ export function ShopSettingsModal({ settings, onClose, onSave }: ShopSettingsMod
           </div>
 
           <div>
-            <label className="block text-xs font-medium text-slate-700 mb-1">
+            <label htmlFor="settings-address-ur" className="block text-xs font-medium text-slate-700 mb-1">
               Address Bar (Urdu)
             </label>
             <input
+              id="settings-address-ur"
               type="text"
               dir="rtl"
               value={form.address_ur}
@@ -195,10 +231,11 @@ export function ShopSettingsModal({ settings, onClose, onSave }: ShopSettingsMod
           </div>
 
           <div>
-            <label className="block text-xs font-medium text-slate-700 mb-1">
+            <label htmlFor="settings-tagline-ur" className="block text-xs font-medium text-slate-700 mb-1">
               Tagline / Specialty (Urdu)
             </label>
             <input
+              id="settings-tagline-ur"
               type="text"
               dir="rtl"
               value={form.tagline_ur}
@@ -208,10 +245,11 @@ export function ShopSettingsModal({ settings, onClose, onSave }: ShopSettingsMod
           </div>
 
           <div>
-            <label className="block text-xs font-medium text-slate-700 mb-1">
+            <label htmlFor="settings-footer-note" className="block text-xs font-medium text-slate-700 mb-1">
               Bottom Notice Banner (Urdu)
             </label>
             <input
+              id="settings-footer-note"
               type="text"
               dir="rtl"
               value={form.footer_note_ur}

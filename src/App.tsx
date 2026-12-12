@@ -60,7 +60,26 @@ export default function App() {
   const [showSettings, setShowSettings] = useState(false);
 
   const searchInputRef = useRef<HTMLInputElement>(null);
+  const mainRef = useRef<HTMLElement>(null);
+  const settingsButtonRef = useRef<HTMLButtonElement>(null);
   const ordersRequestId = useRef(0);
+
+  useEffect(() => {
+    const titles: Record<ActiveView, string> = {
+      register: 'Order Register',
+      'new-slip': 'New Measurement Slip',
+      'edit-slip': 'Edit Measurement Slip',
+      customers: 'Customer Directory',
+    };
+    document.title = `${titles[view]} · Chief Tailors`;
+    mainRef.current?.focus();
+  }, [view]);
+
+  useEffect(() => {
+    const appShell = document.getElementById('app-shell');
+    if (!appShell) return;
+    appShell.inert = showSettings;
+  }, [showSettings]);
 
   const refreshSettings = useCallback(async () => {
     try {
@@ -262,8 +281,15 @@ export default function App() {
   }
 
   return (
-    <div className="min-h-screen print:min-h-0 flex print:block bg-[#F8FAFC] print:bg-white text-slate-900">
-      <Toaster />
+    <>
+      <div id="app-shell" className="min-h-screen print:min-h-0 flex print:block bg-[#F8FAFC] print:bg-white text-slate-900">
+        <a
+          href="#main-content"
+          className="no-print fixed left-4 top-4 z-[100] -translate-y-24 rounded-md bg-slate-950 px-4 py-2 text-sm font-semibold text-white focus:translate-y-0"
+        >
+          Skip to content
+        </a>
+        <Toaster />
       {/* Left Navigation Sidebar (248px desktop rail, hidden during print) */}
       <aside className="no-print w-62 shrink-0 bg-white border-r border-slate-200 flex flex-col justify-between">
         <div>
@@ -386,6 +412,7 @@ export default function App() {
           <button
             type="button"
             onClick={() => setShowSettings(true)}
+            ref={settingsButtonRef}
             className="w-full flex items-center gap-2 px-3 py-2 text-xs font-medium text-slate-700 hover:text-slate-950 hover:bg-slate-100 rounded-md transition-colors whitespace-nowrap"
           >
             <Settings className="w-3.5 h-3.5 shrink-0" />
@@ -417,8 +444,12 @@ export default function App() {
         {/* Top Search & Quick Action Header (hidden when printing) */}
         <header className="no-print bg-white border-b border-slate-200 px-6 py-3 flex items-center justify-between gap-8">
           <div className="flex-1 max-w-2xl relative">
+            <label htmlFor="global-slip-search" className="sr-only">
+              Search slips
+            </label>
             <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
+              id="global-slip-search"
               ref={searchInputRef}
               type="text"
               value={searchQuery}
@@ -459,7 +490,12 @@ export default function App() {
         </header>
 
         {/* Active Workspace Viewport */}
-        <main className="flex-1 p-6 print:p-0 max-w-[1440px] print:max-w-none w-full mx-auto">
+        <main
+          id="main-content"
+          ref={mainRef}
+          tabIndex={-1}
+          className="flex-1 p-6 print:p-0 max-w-[1440px] print:max-w-none w-full mx-auto"
+        >
           {view === 'register' && (
             <OrdersRegister
               orders={orders}
@@ -511,7 +547,10 @@ export default function App() {
       {showSettings && (
         <ShopSettingsModal
           settings={settings}
-          onClose={() => setShowSettings(false)}
+          onClose={() => {
+            setShowSettings(false);
+            setTimeout(() => settingsButtonRef.current?.focus(), 0);
+          }}
           onSave={async (next) => {
             const updated = await tailorApi.updateSettings(next);
             setSettings(updated);
@@ -519,6 +558,7 @@ export default function App() {
           }}
         />
       )}
-    </div>
+      </div>
+    </>
   );
 }
