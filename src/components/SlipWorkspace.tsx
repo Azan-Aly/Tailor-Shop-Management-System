@@ -881,7 +881,7 @@ export function SlipWorkspace({
                       placeholder={spec.placeholder}
                       aria-invalid={isInvalid}
                       aria-describedby={isInvalid ? `slip-m-${spec.key}-error` : undefined}
-                      className="w-full font-mono text-base font-bold text-slate-950 bg-transparent focus:outline-none tabular-nums placeholder:text-slate-300"
+                      className="measurement-input w-full font-mono text-base font-bold text-slate-950 bg-transparent focus:outline-none tabular-nums placeholder:text-slate-300"
                     />
                     {isInvalid && (
                       <span id={`slip-m-${spec.key}-error`} className="sr-only">
