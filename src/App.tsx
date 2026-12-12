@@ -546,6 +546,7 @@ export default function App() {
           )}
         </main>
       </div>
+      </div>
 
       {showSettings && (
         <ShopSettingsModal
@@ -561,7 +562,6 @@ export default function App() {
           }}
         />
       )}
-      </div>
     </>
   );
 }
