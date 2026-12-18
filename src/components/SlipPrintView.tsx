@@ -3,7 +3,6 @@ import {
   MEASUREMENT_SPECS,
   type Customer,
   type MeasurementFields,
-  type OrderStatus,
   type ShopSettings,
 } from '../types/tailor';
 
@@ -35,11 +34,10 @@ export interface SlipPrintViewProps {
   returnDate: string;
   customerName: string;
   customerPhone: string;
-  customerAddress: string;
+  customerAddress?: string;
   stitchingDetails: string;
   totalAmount: number | string;
   advancePaid: number | string;
-  status: OrderStatus;
   measurements: MeasurementFields;
   settings: ShopSettings;
   dualCopy?: boolean;
@@ -52,9 +50,20 @@ function formatPKR(value: number | string): string {
   return num.toLocaleString('en-PK');
 }
 
-function CheefCrossWatermark() {
+function formatDateDisplay(value: string): string {
+  const trimmed = value.trim();
+  if (!trimmed) return '—';
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(trimmed);
+  if (match) {
+    return `${match[3]}/${match[2]}/${match[1]}`;
+  }
+  return trimmed;
+}
+
+function ChiefCrossWatermark() {
   return (
     <div
+      dir="ltr"
       className="pointer-events-none select-none flex flex-col items-center justify-center text-[#28316D]/18 font-display font-bold leading-none"
       aria-hidden="true"
     >
@@ -62,7 +71,7 @@ function CheefCrossWatermark() {
       <div className="flex items-center gap-1">
         <span className="text-[30px]">C</span>
         <div className="flex flex-col items-center justify-center border-x-2 border-[#28316D]/20 px-1.5 py-0.5 leading-[0.88]">
-          <span className="text-[17px] border-b border-[#28316D]/20 pb-0.5">E</span>
+          <span className="text-[17px] border-b border-[#28316D]/20 pb-0.5">I</span>
           <span className="text-[17px] pt-0.5">E</span>
         </div>
         <span className="text-[30px]">F</span>
@@ -93,67 +102,67 @@ export function PhysicalSlipSheet({
   const balanceNum = Math.max(totalNum - advNum, 0);
 
   return (
-    <div className="print-slip-sheet bg-white text-[#28316D] border border-slate-300 shadow-sm px-5 py-4 w-full max-w-[720px] mx-auto select-text">
+    <div className="print-slip-sheet bg-white text-[#28316D] border border-slate-300 shadow-sm px-4 py-3.5 w-full max-w-[560px] mx-auto select-text flex flex-col">
       {/* Top 3-Zone Header Matching Physical Slip */}
-      <div className="grid grid-cols-12 items-start gap-2 pb-1">
+      <div className="grid grid-cols-12 items-center gap-2 pb-1 shrink-0">
         {/* Left: Proprietor + Chief Executive + Phones */}
         <div className="col-span-4 text-[#28316D]">
-          <div className="grid grid-cols-2 gap-1.5 text-center" dir="rtl">
+          <div className="grid grid-cols-2 gap-1 text-center" dir="rtl">
             <div>
               <div className="font-urdu text-[10px] leading-[1.3]">پروپرائیٹر:</div>
-              <div className="font-urdu text-[13px] font-bold leading-[1.4]">
+              <div className="font-urdu text-[12px] font-bold leading-[1.55]">
                 {settings.proprietor_name}
               </div>
             </div>
             <div>
               <div className="font-urdu text-[10px] leading-[1.3]">چیف ایگزیکٹو:</div>
-              <div className="font-urdu text-[13px] font-bold leading-[1.4]">
+              <div className="font-urdu text-[12px] font-bold leading-[1.55]">
                 {settings.executive_name}
               </div>
             </div>
           </div>
-          <div className="mt-1 text-center font-mono text-[13px] font-bold leading-[1.25] tabular-nums tracking-tight">
+          <div className="mt-2 text-center font-mono text-[11.5px] font-bold leading-[1.25] tabular-nums tracking-tight">
             <div>{settings.phone_primary}</div>
             {settings.phone_secondary && <div>{settings.phone_secondary}</div>}
           </div>
         </div>
 
-        {/* Center: Solid Navy CHEEF TAILORS Badge */}
+        {/* Center: Solid Navy CHIEF TAILORS Badge */}
         <div className="col-span-4 flex flex-col items-center">
-          <div className="bg-[#28316D] text-white rounded-xl px-4 py-1.5 w-full text-center shadow-xs">
-            <div className="font-display text-[26px] font-extrabold tracking-wide leading-[1.02] uppercase">
-              {settings.shop_name_en.split(' ')[0] || 'CHEEF'}
+          <div className="bg-[#28316D] text-white rounded-xl px-3 py-1.5 w-full text-center">
+            <div className="font-display text-[26px] font-extrabold tracking-wide leading-none uppercase">
+              {settings.shop_name_en.split(' ')[0] || 'CHIEF'}
             </div>
-            <div className="font-display text-[20px] font-bold tracking-[0.08em] leading-[1.05] uppercase">
+            <div className="font-display text-[20px] font-bold tracking-[0.06em] leading-[1.05] uppercase">
               {settings.shop_name_en.split(' ').slice(1).join(' ') || 'TAILORS'}
             </div>
           </div>
         </div>
 
         {/* Right: Large Urdu Calligraphy Title */}
-        <div className="col-span-4 text-right flex flex-col items-end justify-center pt-0.5" dir="rtl">
-          <div className="font-urdu text-[34px] font-bold text-[#28316D] leading-[1.15] tracking-tight">
+        <div className="col-span-4 text-right flex flex-col items-end justify-center" dir="rtl">
+          <div className="font-urdu text-[34px] font-bold text-[#28316D] leading-[1.1] tracking-tight">
             {settings.shop_name_ur}
           </div>
         </div>
       </div>
 
       {/* Sub-header Row: Address Pill (Right) + Specialty Tagline (Center/Left) */}
-      <div className="grid grid-cols-12 items-center gap-2 mt-1 mb-2.5" dir="rtl">
-        <div className="col-span-6 bg-[#28316D] text-white rounded-full px-3 py-0.5 text-center">
-          <span className="font-urdu text-[12px] font-bold leading-[1.5] block truncate">
+      <div className="grid grid-cols-[1.08fr_0.92fr] items-center gap-2 mt-1 mb-2 shrink-0" dir="rtl">
+        <div className="bg-[#28316D] text-white rounded-full px-3 py-0.5 text-center">
+          <span className="font-urdu text-[11px] font-bold leading-[1.45] block whitespace-nowrap">
             {settings.address_ur}
           </span>
         </div>
-        <div className="col-span-6 text-center">
-          <span className="font-urdu text-[13px] font-bold text-[#28316D] leading-[1.5] block">
+        <div className="text-center">
+          <span className="font-urdu text-[12px] font-bold text-[#28316D] leading-[1.45] block whitespace-nowrap">
             {settings.tagline_ur}
           </span>
         </div>
       </div>
 
       {/* Metadata Lines (Right-to-Left: نمبر | تاریخ | تاریخ واپسی, then نام گاہک / پتہ) */}
-      <div className="space-y-2 mb-3 text-sm" dir="rtl">
+      <div className="space-y-3 mb-2.5 text-sm shrink-0" dir="rtl">
         <div className="grid grid-cols-12 gap-4 items-end">
           {/* نمبر */}
           <div className="col-span-4 flex items-end gap-2">
@@ -162,6 +171,7 @@ export function PhysicalSlipSheet({
               {interactive && handlers ? (
                 <>
                   <input
+                    aria-label="Slip number"
                     type="text"
                     value={slipNo}
                     onChange={(e) => handlers.onSlipNoChange(e.target.value)}
@@ -187,18 +197,19 @@ export function PhysicalSlipSheet({
               {interactive && handlers ? (
                 <>
                   <input
+                    aria-label="Order date"
                     type="date"
                     value={orderDate}
                     onChange={(e) => handlers.onOrderDateChange(e.target.value)}
                     className="no-print w-full text-center font-mono text-xs font-semibold text-slate-900 bg-transparent focus:outline-none focus:bg-slate-50 tabular-nums"
                   />
                   <span className="hidden print:inline font-mono text-xs font-semibold text-slate-900 tabular-nums">
-                    {orderDate || '—'}
+                    {formatDateDisplay(orderDate)}
                   </span>
                 </>
               ) : (
                 <span className="font-mono text-xs font-semibold text-slate-900 tabular-nums">
-                  {orderDate || '—'}
+                  {formatDateDisplay(orderDate)}
                 </span>
               )}
             </div>
@@ -211,18 +222,19 @@ export function PhysicalSlipSheet({
               {interactive && handlers ? (
                 <>
                   <input
+                    aria-label="Return date"
                     type="date"
                     value={returnDate}
                     onChange={(e) => handlers.onReturnDateChange(e.target.value)}
                     className="no-print w-full text-center font-mono text-xs font-bold text-slate-950 bg-transparent focus:outline-none focus:bg-slate-50 tabular-nums"
                   />
                   <span className="hidden print:inline font-mono text-xs font-bold text-slate-950 tabular-nums">
-                    {returnDate || '—'}
+                    {formatDateDisplay(returnDate)}
                   </span>
                 </>
               ) : (
                 <span className="font-mono text-xs font-bold text-slate-950 tabular-nums">
-                  {returnDate || '—'}
+                  {formatDateDisplay(returnDate)}
                 </span>
               )}
             </div>
@@ -239,6 +251,7 @@ export function PhysicalSlipSheet({
               <>
                 <div className="no-print flex-1 grid grid-cols-12 gap-2 items-center" dir="ltr">
                   <input
+                    aria-label="Customer name"
                     ref={handlers.nameInputRef}
                     type="text"
                     value={customerName}
@@ -249,6 +262,7 @@ export function PhysicalSlipSheet({
                     className="col-span-5 text-xs font-semibold text-slate-950 bg-transparent focus:outline-none focus:bg-slate-50 px-1"
                   />
                   <input
+                    aria-label="Customer phone"
                     type="text"
                     value={customerPhone}
                     onChange={(e) => handlers.onCustomerPhoneChange(e.target.value)}
@@ -256,6 +270,7 @@ export function PhysicalSlipSheet({
                     className="col-span-3 font-mono text-xs font-semibold text-slate-900 bg-transparent focus:outline-none focus:bg-slate-50 px-1 tabular-nums border-l border-slate-300"
                   />
                   <input
+                    aria-label="Customer address"
                     type="text"
                     value={customerAddress}
                     onChange={(e) => handlers.onCustomerAddressChange(e.target.value)}
@@ -269,7 +284,6 @@ export function PhysicalSlipSheet({
                 >
                   <span className="font-semibold">
                     {customerName || '—'}
-                    {customerAddress ? ` — ${customerAddress}` : ''}
                   </span>
                   {customerPhone && (
                     <span className="font-mono font-semibold text-[#28316D] tabular-nums shrink-0">
@@ -282,7 +296,6 @@ export function PhysicalSlipSheet({
               <div className="w-full flex items-center justify-between gap-3 text-xs text-slate-950 px-1" dir="ltr">
                 <span className="font-semibold truncate">
                   {customerName || '—'}
-                  {customerAddress ? ` — ${customerAddress}` : ''}
                 </span>
                 {customerPhone && (
                   <span className="font-mono font-semibold text-[#28316D] tabular-nums shrink-0">
@@ -331,20 +344,20 @@ export function PhysicalSlipSheet({
       </div>
 
       {/* Main 3-Column Table (RTL: پیمائش | تفصیل | روپے) */}
-      <div className="border-b border-[#28316D]" dir="rtl">
-        {/* Dark Navy Rounded Header Bar */}
-        <div className="bg-[#28316D] text-white rounded-md grid grid-cols-12 text-center font-urdu text-[15px] font-bold overflow-hidden">
-          <div className="col-span-4 py-1 border-l-2 border-white leading-[1.4]">پیمائش</div>
-          <div className="col-span-5 py-1 border-l-2 border-white leading-[1.4]">تفصیل</div>
-          <div className="col-span-3 py-1 leading-[1.4]">روپے</div>
+      <div className="border-b border-[#28316D] flex-1 flex flex-col min-h-0" dir="rtl">
+        {/* Dark Navy Header Bar */}
+        <div className="bg-[#28316D] text-white rounded-[3px] grid grid-cols-12 text-center font-urdu text-[15px] font-bold overflow-hidden shrink-0">
+          <div className="col-span-4 py-1 border-l-2 border-white leading-[1.35]">پیمائش</div>
+          <div className="col-span-5 py-1 border-l-2 border-white leading-[1.35]">تفصیل</div>
+          <div className="col-span-3 py-1 leading-[1.35]">روپے</div>
         </div>
 
         {/* 3-Column Body */}
-        <div className="grid grid-cols-12 min-h-[430px]">
+        <div className="grid grid-cols-12 flex-1 min-h-[420px] print:min-h-0">
           {/* Right Column: پیمائش (Exact 12 Measurement Rows) */}
-          <div className="col-span-4 border-l-[1.5px] border-[#28316D] pl-3 pr-1 py-2 flex flex-col justify-between">
+          <div className="col-span-4 border-l-[1.5px] border-[#28316D] pl-3 pr-1 py-2 print:py-1.5 flex flex-col justify-between">
             {MEASUREMENT_SPECS.map((spec, idx) => (
-              <div key={spec.key} className="flex items-end gap-2 h-[31px]">
+              <div key={spec.key} className="flex items-end gap-2 h-[31px] print:h-auto print:flex-1 print:min-h-0">
                 <label
                   htmlFor={interactive ? `slip-m-${spec.key}` : undefined}
                   className="font-urdu text-[14px] font-bold text-[#28316D] w-[62px] text-right shrink-0 leading-[1.4]"
@@ -356,6 +369,7 @@ export function PhysicalSlipSheet({
                   {interactive && handlers ? (
                     <>
                       <input
+                        aria-label={`${spec.en} measurement`}
                         id={`slip-m-${spec.key}`}
                         ref={(el) => {
                           if (handlers.measurementInputRefs) {
@@ -367,6 +381,7 @@ export function PhysicalSlipSheet({
                         onChange={(e) => handlers.onMeasurementChange(spec.key, e.target.value)}
                         onKeyDown={(e) => handlers.onMeasurementKeyDown(idx, e)}
                         placeholder={spec.placeholder}
+                        title="Use ↑ or ↓ to move between measurements"
                         className="no-print w-full text-center font-mono text-[14px] font-bold text-slate-950 bg-transparent focus:outline-none focus:bg-slate-50 tabular-nums placeholder:text-slate-300"
                       />
                       <span className="hidden print:inline font-mono text-[14px] font-bold text-slate-950 tabular-nums">
@@ -383,17 +398,18 @@ export function PhysicalSlipSheet({
             ))}
           </div>
 
-          {/* Center Column: تفصیل + CHEEF Cross Watermark + دستخط */}
+          {/* Center Column: تفصیل + CHIEF Cross Watermark + دستخط */}
           <div className="col-span-5 border-l-[1.5px] border-[#28316D] px-3 py-2.5 flex flex-col justify-between relative">
             {/* Watermark centered */}
             <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
-              <CheefCrossWatermark />
+              <ChiefCrossWatermark />
             </div>
 
             <div className="relative z-10 flex-1 flex flex-col">
               {interactive && handlers ? (
                 <>
                   <textarea
+                    aria-label="Stitching details"
                     ref={handlers.detailsRef}
                     value={stitchingDetails}
                     onChange={(e) => handlers.onStitchingDetailsChange(e.target.value)}
@@ -441,6 +457,7 @@ export function PhysicalSlipSheet({
                 {interactive && handlers ? (
                   <>
                     <input
+                      aria-label="Total amount"
                       type="number"
                       min="0"
                       step="50"
@@ -470,6 +487,7 @@ export function PhysicalSlipSheet({
                 {interactive && handlers ? (
                   <>
                     <input
+                      aria-label="Advance paid"
                       type="number"
                       min="0"
                       step="50"
@@ -519,8 +537,8 @@ export function PhysicalSlipSheet({
       </div>
 
       {/* Bottom Footer Note Pill Banner */}
-      <div className="mt-2.5 bg-[#28316D] text-white rounded-full px-4 py-1 text-center" dir="rtl">
-        <span className="font-urdu text-[12px] font-bold leading-[1.6] block">
+      <div className="mt-2 print:mt-1.5 bg-[#28316D] text-white rounded-full px-3 py-1 print:py-0.5 text-center shrink-0" dir="rtl">
+        <span className="font-urdu text-[11px] print:text-[10px] font-bold leading-[1.5] print:leading-[1.35] block">
           {settings.footer_note_ur}
         </span>
       </div>

@@ -1,13 +1,16 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import {
   ArrowLeft,
-  Check,
   Copy,
+  Eye,
+  FileDown,
+  FileEdit,
   History,
   Printer,
   RotateCcw,
   Save,
   Trash2,
+  UserCheck,
 } from 'lucide-react';
 import { tailorApi } from '../lib/api';
 import {
@@ -15,24 +18,37 @@ import {
   MEASUREMENT_SPECS,
   type Customer,
   type MeasurementFields,
-  type OrderStatus,
   type ShopSettings,
   type SlipRecord,
 } from '../types/tailor';
+import { toast } from 'sonner';
 import { SlipPrintView } from './SlipPrintView';
-import { StatusSegmentedControl } from './StatusControl';
 
 const QUICK_URDU_NOTES = [
-  'بین کالر',
-  'سادہ کالر',
-  'گول دامن',
-  'چکور دامن',
-  'سائیڈ پاکٹ',
-  'فرنٹ پاکٹ',
-  'ڈبل سلائی',
-  'کٹ کف',
-  'سادہ کف',
-  'پوشیدہ بٹن',
+  'ہاف بین',
+  'فل بین',
+  'گول بین',
+  'کالر',
+  'کالر بیک چھوٹا',
+  'گول کالر',
+  'گول گھیرہ',
+  'ب گھیرہ',
+  'سیدھا گھیرہ',
+  'گم سلائی',
+  'سادہ سلائی',
+  'دو سائیڈ پاکٹ',
+  'ایک شلوار پاکٹ',
+  'ایک سامنے پاکٹ',
+  'دو سلائی موٹا دھاگہ',
+  'دو سلائی سادہ دھاگہ',
+  'تین سلائی موٹا دھاگہ',
+  'تین سلائی سادہ دھاگہ',
+  'پٹی پر پانچ بٹن',
+  'کانٹا',
+  'کانٹی',
+  'ڈبل بین',
+  'ڈبل کف',
+  'ڈیزائن'
 ];
 
 function todayISO(): string {
@@ -50,9 +66,26 @@ function defaultReturnISO(): string {
   ).padStart(2, '0')}`;
 }
 
+function formatPKR(value: number): string {
+  return value.toLocaleString('en-PK');
+}
+
+function isValidMeasurementValue(value: string): boolean {
+  const trimmed = value.trim();
+  if (!trimmed) return true;
+  return /^\d+(\.\d+)?(\s+\d+\/\d+)?[¼½¾]?$/.test(trimmed);
+}
+
+function isValidPhoneDigits(value: string): boolean {
+  const trimmed = value.trim();
+  if (!trimmed) return false;
+  return /^[\d\s+-]+$/.test(trimmed) && /\d/.test(trimmed);
+}
+
 interface SlipWorkspaceProps {
   mode: 'create' | 'edit';
   initialSlip: SlipRecord | null;
+  autoPrintRequestId?: number;
   prefillCustomer?: { customer: Customer; measurements: MeasurementFields | null } | null;
   settings: ShopSettings;
   onSaved: (saved: SlipRecord) => void;
@@ -63,6 +96,7 @@ interface SlipWorkspaceProps {
 export function SlipWorkspace({
   mode,
   initialSlip,
+  autoPrintRequestId = 0,
   prefillCustomer,
   settings,
   onSaved,
@@ -73,46 +107,45 @@ export function SlipWorkspace({
   const [customerId, setCustomerId] = useState<number | undefined>(undefined);
   const [fullName, setFullName] = useState('');
   const [phone, setPhone] = useState('');
-  const [address, setAddress] = useState('');
   const [orderDate, setOrderDate] = useState(todayISO());
   const [returnDate, setReturnDate] = useState(defaultReturnISO());
-  const [status, setStatus] = useState<OrderStatus>('Pending');
   const [stitchingDetails, setStitchingDetails] = useState('');
-  const [totalAmount, setTotalAmount] = useState('3200');
-  const [advancePaid, setAdvancePaid] = useState('0');
+  const [totalAmount, setTotalAmount] = useState('');
+  const [advancePaid, setAdvancePaid] = useState('');
   const [measurements, setMeasurements] = useState<MeasurementFields>({ ...EMPTY_MEASUREMENTS });
 
   const [customerSuggestions, setCustomerSuggestions] = useState<Customer[]>([]);
   const [showSuggestions, setShowSuggestions] = useState(false);
+  const [phoneDuplicate, setPhoneDuplicate] = useState<Customer | null>(null);
   const [previousMeasurements, setPreviousMeasurements] = useState<MeasurementFields | null>(null);
 
+  const [showPreview, setShowPreview] = useState(false);
   const [dualCopyPrint, setDualCopyPrint] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [savedNotice, setSavedNotice] = useState<string | null>(null);
-  const [confirmDelete, setConfirmDelete] = useState(false);
 
   const nameInputRef = useRef<HTMLInputElement>(null);
+  const phoneInputRef = useRef<HTMLInputElement>(null);
   const detailsRef = useRef<HTMLTextAreaElement>(null);
   const measurementInputRefs = useRef<Array<HTMLInputElement | null>>([]);
+  const handledAutoPrintRef = useRef(0);
 
   useEffect(() => {
-    setError(null);
-    setConfirmDelete(false);
-    setSavedNotice(null);
+    setPhoneDuplicate(null);
 
     if (mode === 'edit' && initialSlip) {
       setSlipNo(initialSlip.order.slip_no);
       setCustomerId(initialSlip.customer.id);
       setFullName(initialSlip.customer.full_name);
-      setPhone(initialSlip.customer.phone);
-      setAddress(initialSlip.customer.address || '');
+      setPhone(initialSlip.customer.phone.replace(/\D/g, ''));
       setOrderDate(initialSlip.order.order_date);
       setReturnDate(initialSlip.order.return_date || '');
-      setStatus(initialSlip.order.status);
       setStitchingDetails(initialSlip.order.stitching_details || '');
-      setTotalAmount(String(initialSlip.order.total_amount ?? 0));
-      setAdvancePaid(String(initialSlip.order.advance_paid ?? 0));
+      setTotalAmount(
+        initialSlip.order.total_amount ? String(initialSlip.order.total_amount) : ''
+      );
+      setAdvancePaid(
+        initialSlip.order.advance_paid ? String(initialSlip.order.advance_paid) : ''
+      );
       setMeasurements({
         lambai: initialSlip.measurements.lambai || '',
         bazu: initialSlip.measurements.bazu || '',
@@ -132,22 +165,26 @@ export function SlipWorkspace({
     }
 
     let active = true;
-    tailorApi.getNextSlipNo().then((next) => {
-      if (active) setSlipNo(next);
-    });
+    tailorApi
+      .getNextSlipNo()
+      .then((next) => {
+        if (active) setSlipNo(next);
+      })
+      .catch((cause: unknown) => {
+        if (active)
+          toast.error(cause instanceof Error ? cause.message : 'Unable to reserve a slip number.');
+      });
 
     setOrderDate(todayISO());
     setReturnDate(defaultReturnISO());
-    setStatus('Pending');
     setStitchingDetails('');
-    setTotalAmount('3200');
-    setAdvancePaid('0');
+    setTotalAmount('');
+    setAdvancePaid('');
 
     if (prefillCustomer) {
       setCustomerId(prefillCustomer.customer.id);
       setFullName(prefillCustomer.customer.full_name);
-      setPhone(prefillCustomer.customer.phone);
-      setAddress(prefillCustomer.customer.address || '');
+      setPhone(prefillCustomer.customer.phone.replace(/\D/g, ''));
       if (prefillCustomer.measurements) {
         const m = prefillCustomer.measurements;
         setMeasurements({
@@ -173,7 +210,6 @@ export function SlipWorkspace({
       setCustomerId(undefined);
       setFullName('');
       setPhone('');
-      setAddress('');
       setMeasurements({ ...EMPTY_MEASUREMENTS });
       setPreviousMeasurements(null);
       setTimeout(() => nameInputRef.current?.focus(), 40);
@@ -184,6 +220,49 @@ export function SlipWorkspace({
     };
   }, [mode, initialSlip, prefillCustomer]);
 
+  // Trigger Order Register -> Print only after SlipWorkspace has hydrated initialSlip into the DOM
+  useEffect(() => {
+    if (
+      mode !== 'edit' ||
+      !initialSlip ||
+      autoPrintRequestId === 0 ||
+      autoPrintRequestId === handledAutoPrintRef.current
+    ) {
+      return;
+    }
+    if (slipNo !== initialSlip.order.slip_no || fullName !== initialSlip.customer.full_name) {
+      return;
+    }
+
+    handledAutoPrintRef.current = autoPrintRequestId;
+    let cancelled = false;
+    const rafId = requestAnimationFrame(() => {
+      requestAnimationFrame(() => {
+        if (cancelled) return;
+        void tailorApi
+          .printSlip({
+            slipNo: initialSlip.order.slip_no,
+            customerName: initialSlip.customer.full_name,
+          })
+          .then((res) => {
+            if (res.pdfPath) {
+              const fileName = res.pdfPath.split(/[\\/]/).pop() ?? 'PDF';
+              toast.success(`No printer connected — saved ${fileName}`);
+            }
+          })
+          .catch((error: unknown) => {
+            toast.error(error instanceof Error ? error.message : 'Unable to print the slip.');
+          });
+      });
+    });
+
+    return () => {
+      cancelled = true;
+      cancelAnimationFrame(rafId);
+    };
+  }, [mode, initialSlip, autoPrintRequestId, slipNo, fullName]);
+
+  // Customer auto-suggest when typing name or phone on new slips
   useEffect(() => {
     if (mode !== 'create') return;
     const trimmedName = fullName.trim();
@@ -195,12 +274,18 @@ export function SlipWorkspace({
     }
     let active = true;
     const timer = setTimeout(() => {
-      tailorApi.listCustomers(query).then((list) => {
-        if (active) {
-          setCustomerSuggestions(list.slice(0, 6));
-          setShowSuggestions(list.length > 0);
-        }
-      });
+      tailorApi
+        .listCustomers(query, 12, 0)
+        .then((result) => {
+          if (active) {
+            setCustomerSuggestions(result.items);
+            setShowSuggestions(result.items.length > 0);
+          }
+        })
+        .catch((cause: unknown) => {
+          if (active)
+            toast.error(cause instanceof Error ? cause.message : 'Unable to search customers.');
+        });
     }, 80);
     return () => {
       active = false;
@@ -208,39 +293,82 @@ export function SlipWorkspace({
     };
   }, [fullName, phone, mode, customerId]);
 
+  // Duplicate phone detection on new slips when customerId is not linked yet
+  useEffect(() => {
+    if (mode !== 'create' || customerId) {
+      setPhoneDuplicate(null);
+      return;
+    }
+    const digits = phone.replace(/\D/g, '');
+    if (digits.length < 7) {
+      setPhoneDuplicate(null);
+      return;
+    }
+    let active = true;
+    const timer = setTimeout(() => {
+      tailorApi
+        .findCustomersByPhone(phone)
+        .then((matches) => {
+          if (active) {
+            setPhoneDuplicate(matches[0] ?? null);
+          }
+        })
+        .catch(() => {
+          if (active) setPhoneDuplicate(null);
+        });
+    }, 120);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [phone, mode, customerId]);
+
   async function selectExistingCustomer(cust: Customer) {
     setCustomerId(cust.id);
     setFullName(cust.full_name);
-    setPhone(cust.phone);
-    setAddress(cust.address || '');
+    setPhone(cust.phone.replace(/\D/g, ''));
     setShowSuggestions(false);
+    setPhoneDuplicate(null);
 
-    const history = await tailorApi.getCustomerHistory(cust.id);
-    if (history?.latestMeasurements) {
-      const m = history.latestMeasurements;
-      const cleanM: MeasurementFields = {
-        lambai: m.lambai || '',
-        bazu: m.bazu || '',
-        teera: m.teera || '',
-        gala: m.gala || '',
-        chhati: m.chhati || '',
-        kamar: m.kamar || '',
-        half_chhati: m.half_chhati || '',
-        half_kamar: m.half_kamar || '',
-        ghera: m.ghera || '',
-        moda: m.moda || '',
-        shalwar: m.shalwar || '',
-        paincha: m.paincha || '',
-      };
-      setPreviousMeasurements(cleanM);
-      const hasAnyValue = Object.values(measurements).some((v) => v.trim() !== '');
-      if (!hasAnyValue) {
-        setMeasurements(cleanM);
+    try {
+      const history = await tailorApi.getCustomerHistory(cust.id, 1, 0);
+      if (history?.latestMeasurements) {
+        const m = history.latestMeasurements;
+        const cleanM: MeasurementFields = {
+          lambai: m.lambai || '',
+          bazu: m.bazu || '',
+          teera: m.teera || '',
+          gala: m.gala || '',
+          chhati: m.chhati || '',
+          kamar: m.kamar || '',
+          half_chhati: m.half_chhati || '',
+          half_kamar: m.half_kamar || '',
+          ghera: m.ghera || '',
+          moda: m.moda || '',
+          shalwar: m.shalwar || '',
+          paincha: m.paincha || '',
+        };
+        setPreviousMeasurements(cleanM);
+        const hasAnyValue = Object.values(measurements).some((v) => v.trim() !== '');
+        if (!hasAnyValue) setMeasurements(cleanM);
       }
+    } catch (cause) {
+      toast.error(cause instanceof Error ? cause.message : 'Unable to load saved measurements.');
     }
   }
 
   function handleMeasurementKeyDown(index: number, e: KeyboardEvent<HTMLInputElement>) {
+    const direction = e.key === 'ArrowDown' ? 1 : e.key === 'ArrowUp' ? -1 : 0;
+    if (direction !== 0) {
+      const target = measurementInputRefs.current[index + direction];
+      if (target) {
+        e.preventDefault();
+        target.focus();
+        target.select();
+      }
+      return;
+    }
+
     if (e.key === 'Enter') {
       e.preventDefault();
       if (index < MEASUREMENT_SPECS.length - 1) {
@@ -261,14 +389,54 @@ export function SlipWorkspace({
     });
   }
 
+  async function resetFormForNextSlip() {
+    setCustomerId(undefined);
+    setFullName('');
+    setPhone('');
+    setOrderDate(todayISO());
+    setReturnDate(defaultReturnISO());
+    setStitchingDetails('');
+    setTotalAmount('');
+    setAdvancePaid('');
+    setMeasurements({ ...EMPTY_MEASUREMENTS });
+    setPreviousMeasurements(null);
+    setPhoneDuplicate(null);
+    setShowPreview(false);
+    try {
+      const next = await tailorApi.getNextSlipNo();
+      setSlipNo(next);
+    } catch {
+      // Keep current slip number if next lookup fails
+    }
+    setTimeout(() => nameInputRef.current?.focus(), 40);
+  }
+
   async function handleSave(andPrint = false): Promise<SlipRecord | null> {
     if (saving) return null;
-    setError(null);
-    if (!fullName.trim() || !phone.trim()) {
-      setError('Customer name and phone number are required on the slip.');
+    if (!fullName.trim()) {
+      toast.error("Please enter the customer's name.");
       nameInputRef.current?.focus();
       return null;
     }
+
+    if (!isValidPhoneDigits(phone)) {
+      toast.error('Please enter a valid phone number (like 0300-1234567 or 03001234567).');
+      phoneInputRef.current?.focus();
+      return null;
+    }
+
+    const invalidIndex = MEASUREMENT_SPECS.findIndex(
+      (spec) => !isValidMeasurementValue(measurements[spec.key])
+    );
+    if (invalidIndex !== -1) {
+      const badSpec = MEASUREMENT_SPECS[invalidIndex];
+      toast.error(`Please enter numbers only in ${badSpec.en} (${badSpec.ur}) — صرف نمبر لکھیں`);
+      measurementInputRefs.current[invalidIndex]?.focus();
+      measurementInputRefs.current[invalidIndex]?.select();
+      return null;
+    }
+
+    const cleanPhone = phone.replace(/\D/g, '');
 
     setSaving(true);
     try {
@@ -280,8 +448,7 @@ export function SlipWorkspace({
           customer: {
             id: initialSlip.customer.id,
             full_name: fullName.trim(),
-            phone: phone.trim(),
-            address: address.trim(),
+            phone: cleanPhone,
           },
           order: {
             order_date: orderDate,
@@ -289,7 +456,6 @@ export function SlipWorkspace({
             stitching_details: stitchingDetails,
             total_amount: parseFloat(totalAmount) || 0,
             advance_paid: parseFloat(advancePaid) || 0,
-            status,
           },
           measurements,
         });
@@ -299,8 +465,7 @@ export function SlipWorkspace({
           customer_id: customerId,
           customer: {
             full_name: fullName.trim(),
-            phone: phone.trim(),
-            address: address.trim(),
+            phone: cleanPhone,
           },
           order: {
             order_date: orderDate,
@@ -308,27 +473,64 @@ export function SlipWorkspace({
             stitching_details: stitchingDetails,
             total_amount: parseFloat(totalAmount) || 0,
             advance_paid: parseFloat(advancePaid) || 0,
-            status,
           },
           measurements,
         });
       }
 
-      setSavedNotice(`Slip #${result.order.slip_no} saved`);
-      setTimeout(() => setSavedNotice(null), 2800);
+      let savedPdfName: string | null = null;
+      if (andPrint) {
+        if (slipNo.trim() !== result.order.slip_no) {
+          setSlipNo(result.order.slip_no);
+        }
+        await new Promise((resolve) =>
+          requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(resolve, 40)))
+        );
+        const printRes = await tailorApi.printSlip({
+          slipNo: result.order.slip_no,
+          customerName: result.customer.full_name,
+        });
+        if (printRes.pdfPath) {
+          savedPdfName = printRes.pdfPath.split(/[\\/]/).pop() ?? 'PDF';
+        }
+      }
+
+      if (savedPdfName) {
+        toast.success(`Slip #${result.order.slip_no} saved — No printer found, saved ${savedPdfName}`);
+      } else {
+        toast.success(
+          mode === 'create'
+            ? `Slip #${result.order.slip_no} saved — Ready for next slip`
+            : `Slip #${result.order.slip_no} saved`
+        );
+      }
       onSaved(result);
 
-      if (andPrint) {
-        setTimeout(() => {
-          tailorApi.printSlip();
-        }, 120);
+      if (mode === 'create') {
+        await resetFormForNextSlip();
       }
       return result;
     } catch (err) {
-      setError((err as Error).message);
+      toast.error(err instanceof Error ? err.message : 'Unable to save the slip.');
       return null;
     } finally {
       setSaving(false);
+    }
+  }
+
+  async function handleSavePdf() {
+    if (saving) return;
+    try {
+      const res = await tailorApi.savePdf({
+        slipNo: slipNo.trim() || 'Slip',
+        customerName: fullName.trim() || 'Customer',
+      });
+      if (res.pdfPath) {
+        const fileName = res.pdfPath.split(/[\\/]/).pop() ?? 'PDF';
+        toast.success(`Saved ${fileName}`);
+      }
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Unable to save PDF.');
     }
   }
 
@@ -337,211 +539,545 @@ export function SlipWorkspace({
     setSaving(true);
     try {
       await tailorApi.deleteOrder(initialSlip.order.id);
+      toast.success(`Deleted Slip #${initialSlip.order.slip_no}`);
       onDeleted();
     } catch (err) {
-      setError((err as Error).message);
+      toast.error(err instanceof Error ? err.message : 'Unable to delete the slip.');
       setSaving(false);
     }
+  }
+
+  function promptDeleteSlip() {
+    if (mode !== 'edit' || !initialSlip) return;
+    toast(`Delete Slip #${initialSlip.order.slip_no}?`, {
+      id: `delete-slip-${initialSlip.order.id}`,
+      description: 'This will permanently remove this measurement slip.',
+      duration: Infinity,
+      action: {
+        label: 'Confirm Delete',
+        onClick: () => {
+          void handleDeleteConfirmed();
+        },
+      },
+      cancel: {
+        label: 'Cancel',
+        onClick: () => {},
+      },
+    });
   }
 
   useEffect(() => {
     function onKeyDown(e: globalThis.KeyboardEvent) {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
         e.preventDefault();
-        handleSave(false);
+        void handleSave(false);
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'p') {
+        e.preventDefault();
+        void handleSave(true);
       }
     }
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   });
 
+  const totalNum = parseFloat(totalAmount) || 0;
+  const advNum = parseFloat(advancePaid) || 0;
+  const balanceNum = Math.max(totalNum - advNum, 0);
+
   return (
-    <div className="space-y-4">
-      {/* Top Toolbar (Hidden when printing) */}
-      <div className="no-print bg-white border border-slate-200 rounded-lg px-4 py-3 space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-3 flex-wrap">
+    <div className="space-y-3 print:space-y-0">
+      {/* Top Action Toolbar (Hidden when printing) */}
+      <div className="no-print bg-white border border-slate-200 rounded-lg px-4 py-2.5 flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-2 flex-wrap">
+          <button
+            type="button"
+            onClick={onBackToRegister}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:text-slate-900 border border-slate-200 rounded-md hover:bg-slate-50 whitespace-nowrap shrink-0"
+          >
+            <ArrowLeft className="w-3.5 h-3.5" />
+            <span>Register</span>
+          </button>
+
+          <span className="text-xs font-semibold text-slate-800 px-1">
+            {mode === 'edit' ? `Editing Slip #${slipNo}` : `New Slip #${slipNo || '...'}`}
+          </span>
+
+          {previousMeasurements && (
             <button
               type="button"
-              onClick={onBackToRegister}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:text-slate-900 border border-slate-200 rounded-md hover:bg-slate-50 whitespace-nowrap shrink-0"
+              onClick={() => setMeasurements({ ...previousMeasurements })}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-md whitespace-nowrap shrink-0"
             >
-              <ArrowLeft className="w-3.5 h-3.5" />
-              <span>Register</span>
+              <History className="w-3.5 h-3.5" />
+              <span>Reuse Last Fit</span>
             </button>
+          )}
 
-            <StatusSegmentedControl value={status} onChange={setStatus} />
-
-            {previousMeasurements && (
-              <button
-                type="button"
-                onClick={() => setMeasurements({ ...previousMeasurements })}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-md whitespace-nowrap shrink-0"
-              >
-                <History className="w-3.5 h-3.5" />
-                <span>Reuse Last Fit</span>
-              </button>
-            )}
-
-            <button
-              type="button"
-              onClick={() => setMeasurements({ ...EMPTY_MEASUREMENTS })}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:text-slate-900 border border-slate-200 rounded-md hover:bg-slate-50 whitespace-nowrap shrink-0"
-            >
-              <RotateCcw className="w-3 h-3" />
-              <span>Clear Naap</span>
-            </button>
-          </div>
-
-          <div className="flex items-center gap-2 shrink-0 flex-wrap">
-            {savedNotice && (
-              <span className="inline-flex items-center gap-1 text-xs font-medium text-emerald-700 mr-1 whitespace-nowrap">
-                <Check className="w-3.5 h-3.5" />
-                {savedNotice}
-              </span>
-            )}
-
-            <button
-              type="button"
-              onClick={() => setDualCopyPrint((v) => !v)}
-              className={`inline-flex items-center gap-1.5 px-2.5 py-2 text-xs font-medium rounded-md border transition-colors whitespace-nowrap shrink-0 ${
-                dualCopyPrint
-                  ? 'bg-slate-900 text-white border-slate-900'
-                  : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
-              }`}
-            >
-              <Copy className="w-3.5 h-3.5" />
-              <span>{dualCopyPrint ? '2 Copies' : '1 Copy'}</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => handleSave(false)}
-              disabled={saving}
-              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-emerald-800 hover:bg-emerald-900 rounded-md disabled:opacity-50 transition-colors whitespace-nowrap shrink-0"
-            >
-              <Save className="w-3.5 h-3.5" />
-              <span>{saving ? 'Saving...' : 'Save Slip'}</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => handleSave(true)}
-              disabled={saving}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-[#28316D] hover:bg-[#1e2554] rounded-md disabled:opacity-50 transition-colors whitespace-nowrap shrink-0"
-            >
-              <Printer className="w-3.5 h-3.5" />
-              <span>Save &amp; Print</span>
-            </button>
-          </div>
+          <button
+            type="button"
+            onClick={() => {
+              if (mode === 'create') {
+                void resetFormForNextSlip();
+              } else {
+                setMeasurements({ ...EMPTY_MEASUREMENTS });
+              }
+            }}
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:text-slate-900 border border-slate-200 rounded-md hover:bg-slate-50 whitespace-nowrap shrink-0"
+          >
+            <RotateCcw className="w-3 h-3" />
+            <span>Reset</span>
+          </button>
         </div>
 
-        {/* Quick-Insert Urdu Tailoring Terms & Inline Delete */}
-        <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100">
-          <div className="flex flex-wrap items-center gap-1.5" dir="rtl">
-            <span className="text-[11px] font-medium text-slate-500 ml-1" dir="ltr">
-              Quick Urdu Notes:
-            </span>
-            {QUICK_URDU_NOTES.map((phrase) => (
-              <button
-                key={phrase}
-                type="button"
-                onClick={() => appendUrduNote(phrase)}
-                className="px-2 py-0.5 text-xs font-urdu bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-200 rounded transition-colors leading-[1.5]"
-              >
-                + {phrase}
-              </button>
-            ))}
-          </div>
+        <div className="flex items-center gap-2 shrink-0 flex-wrap">
+          <button
+            type="button"
+            onClick={() => setShowPreview((v) => !v)}
+            aria-pressed={showPreview}
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md border transition-colors whitespace-nowrap shrink-0 ${
+              showPreview
+                ? 'bg-slate-900 text-white border-slate-900'
+                : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+            }`}
+          >
+            {showPreview ? <FileEdit className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+            <span>{showPreview ? 'Back to Form' : 'Print Preview'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setDualCopyPrint((v) => !v)}
+            aria-pressed={dualCopyPrint}
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md border transition-colors whitespace-nowrap shrink-0 ${
+              dualCopyPrint
+                ? 'bg-slate-900 text-white border-slate-900'
+                : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+            }`}
+          >
+            <Copy className="w-3.5 h-3.5" />
+            <span>{dualCopyPrint ? '2 Copies' : '1 Copy'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => handleSave(false)}
+            aria-disabled={saving}
+            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-white bg-emerald-800 hover:bg-emerald-900 rounded-md disabled:opacity-50 transition-colors whitespace-nowrap shrink-0"
+          >
+            <Save className="w-3.5 h-3.5" />
+            <span>{saving ? 'Saving...' : 'Save Slip'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => handleSave(true)}
+            aria-disabled={saving}
+            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-white bg-[#28316D] hover:bg-[#1e2554] rounded-md disabled:opacity-50 transition-colors whitespace-nowrap shrink-0"
+          >
+            <Printer className="w-3.5 h-3.5" />
+            <span>Save &amp; Print</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleSavePdf}
+            aria-disabled={saving}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md disabled:opacity-50 transition-colors whitespace-nowrap shrink-0"
+            title="Save A5 PDF with Slip # and Customer Name"
+          >
+            <FileDown className="w-3.5 h-3.5" />
+            <span>Save PDF</span>
+          </button>
 
           {mode === 'edit' && initialSlip && (
-            <div className="shrink-0">
-              {!confirmDelete ? (
-                <button
-                  type="button"
-                  onClick={() => setConfirmDelete(true)}
-                  className="inline-flex items-center gap-1 text-xs font-medium text-red-700 hover:text-red-900 whitespace-nowrap"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                  <span>Delete Slip</span>
-                </button>
-              ) : (
-                <div className="flex items-center gap-2">
-                  <span className="text-xs font-medium text-red-800">Delete #{initialSlip.order.slip_no}?</span>
-                  <button
-                    type="button"
-                    onClick={handleDeleteConfirmed}
-                    className="px-2.5 py-1 text-xs font-semibold text-white bg-red-700 hover:bg-red-800 rounded"
-                  >
-                    Confirm
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setConfirmDelete(false)}
-                    className="px-2.5 py-1 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded"
-                  >
-                    Cancel
-                  </button>
-                </div>
-              )}
-            </div>
+            <button
+              type="button"
+              onClick={promptDeleteSlip}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-red-700 hover:text-red-900 bg-white hover:bg-red-50 border border-red-200 rounded-md whitespace-nowrap shrink-0 ml-1"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              <span>Delete</span>
+            </button>
           )}
         </div>
-
-        {error && (
-          <div className="px-3 py-2 text-xs font-medium text-red-800 bg-red-50 border border-red-200 rounded-md">
-            {error}
-          </div>
-        )}
       </div>
 
-      {/* Exact Physical Bilingual Slip (Editable directly on screen AND identical on print) */}
-      <SlipPrintView
-        slipNo={slipNo}
-        orderDate={orderDate}
-        returnDate={returnDate}
-        customerName={fullName}
-        customerPhone={phone}
-        customerAddress={address}
-        stitchingDetails={stitchingDetails}
-        totalAmount={totalAmount}
-        advancePaid={advancePaid}
-        status={status}
-        measurements={measurements}
-        settings={settings}
-        dualCopy={dualCopyPrint}
-        interactive={true}
-        handlers={{
-          onSlipNoChange: setSlipNo,
-          onOrderDateChange: setOrderDate,
-          onReturnDateChange: setReturnDate,
-          onCustomerNameChange: (val) => {
-            setFullName(val);
-            if (mode === 'create' && customerId) {
-              setCustomerId(undefined);
-              setPreviousMeasurements(null);
-            }
-          },
-          onCustomerPhoneChange: setPhone,
-          onCustomerAddressChange: setAddress,
-          onMeasurementChange: (key, val) =>
-            setMeasurements((prev) => ({ ...prev, [key]: val })),
-          onMeasurementKeyDown: handleMeasurementKeyDown,
-          onStitchingDetailsChange: setStitchingDetails,
-          onTotalAmountChange: setTotalAmount,
-          onAdvancePaidChange: setAdvancePaid,
-          nameInputRef,
-          detailsRef,
-          measurementInputRefs,
-          customerSuggestions,
-          showSuggestions,
-          onNameFocus: () => {
-            if (customerSuggestions.length > 0) setShowSuggestions(true);
-          },
-          onNameBlur: () => setTimeout(() => setShowSuggestions(false), 160),
-          onSelectCustomer: selectExistingCustomer,
-        }}
-      />
+      {/* Single-Screen Bilingual Data-Entry Form (hidden when printing or previewing) */}
+      {!showPreview && (
+        <div className="no-print space-y-3">
+          {/* Card 1: Order & Customer Details */}
+          <section className="bg-white border border-slate-200 rounded-lg p-4 space-y-3">
+            <div className="grid grid-cols-12 gap-3">
+              {/* Slip # */}
+              <div className="col-span-6 sm:col-span-2">
+                <label
+                  htmlFor="form-slip-no"
+                  className="flex items-center justify-between text-xs font-semibold text-slate-700 mb-1"
+                >
+                  <span>Slip #</span>
+                  <span className="font-urdu text-[11px] text-slate-500">نمبر</span>
+                </label>
+                <input
+                  id="form-slip-no"
+                  type="text"
+                  value={slipNo}
+                  onChange={(e) => setSlipNo(e.target.value)}
+                  placeholder="3098"
+                  className="w-full px-2.5 py-1.5 text-sm font-mono font-bold text-slate-950 bg-slate-50 border border-slate-300 rounded-md focus:outline-none focus:bg-white focus:ring-2 focus:ring-emerald-700 tabular-nums"
+                />
+              </div>
+
+              {/* Order Date */}
+              <div className="col-span-6 sm:col-span-2">
+                <label
+                  htmlFor="form-order-date"
+                  className="flex items-center justify-between text-xs font-semibold text-slate-700 mb-1"
+                >
+                  <span>Order Date</span>
+                  <span className="font-urdu text-[11px] text-slate-500">تاریخ</span>
+                </label>
+                <input
+                  id="form-order-date"
+                  type="date"
+                  value={orderDate}
+                  onChange={(e) => setOrderDate(e.target.value)}
+                  className="w-full px-2 py-1.5 text-xs font-mono font-semibold text-slate-900 bg-slate-50 border border-slate-300 rounded-md focus:outline-none focus:bg-white focus:ring-2 focus:ring-emerald-700 tabular-nums"
+                />
+              </div>
+
+              {/* Return Date */}
+              <div className="col-span-6 sm:col-span-2">
+                <label
+                  htmlFor="form-return-date"
+                  className="flex items-center justify-between text-xs font-semibold text-slate-700 mb-1"
+                >
+                  <span>Return Date</span>
+                  <span className="font-urdu text-[11px] text-slate-500">تاریخ واپسی</span>
+                </label>
+                <input
+                  id="form-return-date"
+                  type="date"
+                  value={returnDate}
+                  onChange={(e) => setReturnDate(e.target.value)}
+                  className="w-full px-2 py-1.5 text-xs font-mono font-semibold text-slate-900 bg-slate-50 border border-slate-300 rounded-md focus:outline-none focus:bg-white focus:ring-2 focus:ring-emerald-700 tabular-nums"
+                />
+              </div>
+
+              {/* Customer Name (with auto-suggest) */}
+              <div className="col-span-12 sm:col-span-3 relative">
+                <label
+                  htmlFor="form-cust-name"
+                  className="flex items-center justify-between text-xs font-semibold text-slate-700 mb-1"
+                >
+                  <span>Customer Name *</span>
+                  <span className="font-urdu text-[11px] text-slate-500">نام گاہک</span>
+                </label>
+                <input
+                  id="form-cust-name"
+                  ref={nameInputRef}
+                  type="text"
+                  name="customer-name"
+                  autoComplete="name"
+                  required
+                  value={fullName}
+                  onChange={(e) => {
+                    setFullName(e.target.value);
+                    if (mode === 'create' && customerId) {
+                      setCustomerId(undefined);
+                      setPreviousMeasurements(null);
+                    }
+                  }}
+                  onFocus={() => {
+                    if (customerSuggestions.length > 0) setShowSuggestions(true);
+                  }}
+                  onBlur={() => setTimeout(() => setShowSuggestions(false), 180)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      setShowSuggestions(false);
+                      phoneInputRef.current?.focus();
+                      phoneInputRef.current?.select();
+                    }
+                  }}
+                  placeholder="e.g. Muhammad Akram"
+                  className="w-full px-2.5 py-1.5 text-sm font-medium text-slate-950 bg-slate-50 border border-slate-300 rounded-md focus:outline-none focus:bg-white focus:ring-2 focus:ring-emerald-700"
+                />
+
+                {mode === 'create' &&
+                  showSuggestions &&
+                  customerSuggestions.length > 0 && (
+                    <div className="absolute left-0 right-0 top-full mt-1 z-30 bg-white border border-emerald-700 rounded-md shadow-lg divide-y divide-slate-100 max-h-60 overflow-y-auto">
+                      {customerSuggestions.map((c) => (
+                        <button
+                          key={c.id}
+                          type="button"
+                          onMouseDown={(e) => {
+                            e.preventDefault();
+                            selectExistingCustomer(c);
+                          }}
+                          className="w-full text-left px-3 py-2 hover:bg-emerald-50 flex items-center justify-between gap-2"
+                        >
+                          <div className="min-w-0">
+                            <div className="text-xs font-semibold text-slate-900 truncate">
+                              {c.full_name}
+                            </div>
+                            <div className="text-[11px] text-slate-500 truncate">
+                              {c.order_count ?? 0} previous slips
+                            </div>
+                          </div>
+                          <span className="font-mono text-xs text-emerald-800 font-semibold tabular-nums shrink-0">
+                            {c.phone}
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+              </div>
+
+              {/* Phone */}
+              <div className="col-span-6 sm:col-span-3">
+                <label
+                  htmlFor="form-cust-phone"
+                  className="flex items-center justify-between text-xs font-semibold text-slate-700 mb-1"
+                >
+                  <span>Phone *</span>
+                  <span className="font-urdu text-[11px] text-slate-500">فون نمبر</span>
+                </label>
+                <input
+                  id="form-cust-phone"
+                  ref={phoneInputRef}
+                  type="text"
+                  name="customer-phone"
+                  autoComplete="tel"
+                  inputMode="numeric"
+                  required
+                  aria-invalid={phone.trim() !== '' && !isValidPhoneDigits(phone)}
+                  value={phone}
+                  onChange={(e) => setPhone(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      measurementInputRefs.current[0]?.focus();
+                      measurementInputRefs.current[0]?.select();
+                    }
+                  }}
+                  placeholder="03070000000"
+                  className={`w-full px-2.5 py-1.5 text-sm font-mono font-semibold text-slate-950 rounded-md focus:outline-none tabular-nums border ${
+                    phone.trim() && !isValidPhoneDigits(phone)
+                      ? 'border-red-500 bg-red-50 focus:ring-2 focus:ring-red-500'
+                      : 'bg-slate-50 border-slate-300 focus:bg-white focus:ring-2 focus:ring-emerald-700'
+                  }`}
+                />
+              </div>
+            </div>
+
+            {phoneDuplicate && (
+              <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-md border border-amber-300 bg-amber-50 text-xs text-amber-950">
+                <span>
+                  Existing customer found with phone{' '}
+                  <strong className="font-mono">{phoneDuplicate.phone}</strong>:{' '}
+                  <strong>{phoneDuplicate.full_name}</strong>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => selectExistingCustomer(phoneDuplicate)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 font-semibold text-white bg-amber-700 hover:bg-amber-800 rounded"
+                >
+                  <UserCheck className="w-3.5 h-3.5" />
+                  <span>Link Customer &amp; Reuse Fit</span>
+                </button>
+              </div>
+            )}
+          </section>
+
+          {/* Card 2: 12 Measurements Grid (4x3 — all visible at once without scrolling) */}
+          <section className="bg-white border border-slate-200 rounded-lg p-4">
+            <div className="flex items-center justify-between mb-2.5">
+              <h2 className="font-display text-xs font-bold tracking-wide text-slate-700">
+                Measurements 
+              </h2>
+              <span className="font-urdu text-sm font-bold text-[#28316D]" dir="rtl">
+                پیمائش
+              </span>
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2.5">
+              {MEASUREMENT_SPECS.map((spec, idx) => {
+                const isInvalid = !isValidMeasurementValue(measurements[spec.key]);
+                return (
+                  <div
+                    key={spec.key}
+                    className={`border rounded-md px-2.5 py-1.5 ${
+                      isInvalid
+                        ? 'border-red-500 bg-red-50 focus-within:border-red-600 focus-within:ring-1 focus-within:ring-red-600'
+                        : 'border-slate-200 bg-slate-50/70 focus-within:bg-white focus-within:border-emerald-700 focus-within:ring-1 focus-within:ring-emerald-700'
+                    }`}
+                  >
+                    <label
+                      htmlFor={`slip-m-${spec.key}`}
+                      className="flex items-center justify-between text-[11px] font-medium text-slate-600 mb-0.5 cursor-pointer"
+                    >
+                      <span className="truncate">{spec.en}</span>
+                      <span
+                        className="font-urdu text-xs font-bold text-[#28316D] leading-none"
+                        dir="rtl"
+                      >
+                        {spec.ur}
+                      </span>
+                    </label>
+                    <input
+                      id={`slip-m-${spec.key}`}
+                      ref={(el) => {
+                        measurementInputRefs.current[idx] = el;
+                      }}
+                      type="text"
+                      inputMode="decimal"
+                      value={measurements[spec.key]}
+                      onChange={(e) =>
+                        setMeasurements((prev) => ({ ...prev, [spec.key]: e.target.value }))
+                      }
+                      onKeyDown={(e) => handleMeasurementKeyDown(idx, e)}
+                      placeholder={spec.placeholder}
+                      aria-invalid={isInvalid}
+                      aria-describedby={isInvalid ? `slip-m-${spec.key}-error` : undefined}
+                      className="measurement-input w-full font-mono text-base font-bold text-slate-950 bg-transparent focus:outline-none tabular-nums placeholder:text-slate-300"
+                    />
+                    {isInvalid && (
+                      <span id={`slip-m-${spec.key}-error`} className="sr-only">
+                        Enter numbers only
+                      </span>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+
+          {/* Card 3: Stitching Notes & Billing */}
+          <section className="grid grid-cols-1 lg:grid-cols-12 gap-3">
+            {/* Stitching Notes */}
+            <div className="lg:col-span-7 bg-white border border-slate-200 rounded-lg p-4 space-y-2">
+              <div className="flex items-center justify-between">
+                <label
+                  htmlFor="form-stitching-notes"
+                  className="text-xs font-semibold text-slate-800"
+                >
+                  Stitching Notes
+                </label>
+                <span className="font-urdu text-xs font-bold text-[#28316D]" dir="rtl">
+                  تفصیل
+                </span>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5" dir="rtl">
+                {QUICK_URDU_NOTES.map((phrase) => (
+                  <button
+                    key={phrase}
+                    type="button"
+                    onClick={() => appendUrduNote(phrase)}
+                    className="px-2 py-0.5 text-xs font-urdu bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-200 rounded transition-colors leading-[1.5]"
+                  >
+                    + {phrase}
+                  </button>
+                ))}
+              </div>
+
+              <textarea
+                id="form-stitching-notes"
+                ref={detailsRef}
+                rows={2}
+                value={stitchingDetails}
+                onChange={(e) => setStitchingDetails(e.target.value)}
+                dir="auto"
+                placeholder="بین کالر، گول دامن، سائیڈ پاکٹ..."
+                className="w-full px-2.5 py-1.5 text-sm font-urdu text-slate-950 bg-slate-50 border border-slate-300 rounded-md focus:outline-none focus:bg-white focus:ring-2 focus:ring-emerald-700 leading-[1.8]"
+              />
+            </div>
+
+            {/* Billing */}
+            <div className="lg:col-span-5 bg-white border border-slate-200 rounded-lg p-4 flex flex-col justify-between space-y-3">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-semibold text-slate-800">Billing</span>
+                <span className="font-urdu text-xs font-bold text-[#28316D]" dir="rtl">
+                  روپے
+                </span>
+              </div>
+
+              <div className="grid grid-cols-3 gap-2.5">
+                <div>
+                  <label
+                    htmlFor="form-total-amount"
+                    className="flex items-center justify-between text-[11px] font-medium text-slate-600 mb-1"
+                  >
+                    <span>Total</span>
+                    <span className="font-urdu text-[11px]">کل رقم</span>
+                  </label>
+                  <input
+                    id="form-total-amount"
+                    type="number"
+                    min="0"
+                    step="50"
+                    value={totalAmount}
+                    onChange={(e) => setTotalAmount(e.target.value)}
+                    placeholder="0"
+                    className="w-full px-2 py-1.5 text-right font-mono text-sm font-bold text-slate-950 bg-slate-50 border border-slate-300 rounded-md focus:outline-none focus:bg-white focus:ring-2 focus:ring-emerald-700 tabular-nums"
+                  />
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="form-advance-paid"
+                    className="flex items-center justify-between text-[11px] font-medium text-slate-600 mb-1"
+                  >
+                    <span>Advance</span>
+                    <span className="font-urdu text-[11px]">پیشگی</span>
+                  </label>
+                  <input
+                    id="form-advance-paid"
+                    type="number"
+                    min="0"
+                    step="50"
+                    value={advancePaid}
+                    onChange={(e) => setAdvancePaid(e.target.value)}
+                    placeholder="0"
+                    className="w-full px-2 py-1.5 text-right font-mono text-sm font-semibold text-slate-900 bg-slate-50 border border-slate-300 rounded-md focus:outline-none focus:bg-white focus:ring-2 focus:ring-emerald-700 tabular-nums"
+                  />
+                </div>
+
+                <div>
+                  <div className="flex items-center justify-between text-[11px] font-medium text-slate-600 mb-1">
+                    <span>Balance</span>
+                    <span className="font-urdu text-[11px]">بقایا</span>
+                  </div>
+                  <div className="w-full px-2 py-1.5 text-right font-mono text-sm font-bold text-emerald-900 bg-emerald-50 border border-emerald-200 rounded-md tabular-nums">
+                    {formatPKR(balanceNum)}
+                  </div>
+                </div>
+              </div>
+            </div>
+          </section>
+        </div>
+      )}
+
+      {/* Exact Physical Bilingual Slip (Shown in Print Preview AND always used when printing) */}
+      <div className={showPreview ? 'block' : 'hidden print:block'}>
+        <SlipPrintView
+          slipNo={slipNo}
+          orderDate={orderDate}
+          returnDate={returnDate}
+          customerName={fullName}
+          customerPhone={phone}
+          stitchingDetails={stitchingDetails}
+          totalAmount={totalAmount}
+          advancePaid={advancePaid}
+          measurements={measurements}
+          settings={settings}
+          dualCopy={dualCopyPrint}
+          interactive={false}
+        />
+      </div>
     </div>
   );
 }

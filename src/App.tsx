@@ -5,19 +5,20 @@ import {
   FilePlus2,
   Search,
   Settings,
+  Upload,
   Users,
   X,
 } from 'lucide-react';
+import { toast } from 'sonner';
 import { CustomersDirectory } from './components/CustomersDirectory';
-import { OrdersRegister, type RegisterFilter } from './components/OrdersRegister';
+import { OrdersRegister } from './components/OrdersRegister';
 import { ShopSettingsModal } from './components/ShopSettingsModal';
 import { SlipWorkspace } from './components/SlipWorkspace';
+import { Toaster } from './components/ui/sonner';
 import { tailorApi } from './lib/api';
 import type {
   Customer,
-  DashboardStats,
   MeasurementFields,
-  OrderStatus,
   SearchResult,
   ShopSettings,
   SlipRecord,
@@ -25,19 +26,8 @@ import type {
 
 type ActiveView = 'register' | 'new-slip' | 'edit-slip' | 'customers';
 
-const INITIAL_STATS: DashboardStats = {
-  totalOrders: 0,
-  pendingCount: 0,
-  stitchingCount: 0,
-  readyCount: 0,
-  deliveredCount: 0,
-  dueTodayCount: 0,
-  totalCustomers: 0,
-  outstandingBalance: 0,
-};
-
 const INITIAL_SETTINGS: ShopSettings = {
-  shop_name_en: 'CHEEF TAILORS',
+  shop_name_en: 'CHIEF TAILORS',
   shop_name_ur: 'چیف ٹیلرز',
   tagline_ur: 'جینٹس سپیشلسٹ ، گم سلائی کا اعلیٰ مرکز',
   address_ur: 'مین بازار نزد بابائے سراج دی ہٹی، جھنگ صدر',
@@ -51,77 +41,104 @@ const INITIAL_SETTINGS: ShopSettings = {
 };
 
 export default function App() {
-  const [view, setView] = useState<ActiveView>('register');
-  const [stats, setStats] = useState<DashboardStats>(INITIAL_STATS);
+  const [view, setView] = useState<ActiveView>('new-slip');
   const [settings, setSettings] = useState<ShopSettings>(INITIAL_SETTINGS);
   const [orders, setOrders] = useState<SearchResult[]>([]);
   const [loadingOrders, setLoadingOrders] = useState(true);
+  const [ordersHaveMore, setOrdersHaveMore] = useState(false);
+  const [ordersTotalCount, setOrdersTotalCount] = useState(0);
+  const [ordersPage, setOrdersPage] = useState(0);
+  const [ordersRefreshTick, setOrdersRefreshTick] = useState(0);
 
   const [searchQuery, setSearchQuery] = useState('');
-  const [filter, setFilter] = useState<RegisterFilter>('All');
 
   const [activeSlip, setActiveSlip] = useState<SlipRecord | null>(null);
+  const [autoPrintRequestId, setAutoPrintRequestId] = useState(0);
   const [prefillCustomer, setPrefillCustomer] = useState<{
     customer: Customer;
     measurements: MeasurementFields | null;
   } | null>(null);
 
   const [showSettings, setShowSettings] = useState(false);
-  const [backupNotice, setBackupNotice] = useState<string | null>(null);
 
   const searchInputRef = useRef<HTMLInputElement>(null);
+  const mainRef = useRef<HTMLElement>(null);
+  const settingsButtonRef = useRef<HTMLButtonElement>(null);
+  const ordersRequestId = useRef(0);
 
-  const refreshStatsAndSettings = useCallback(async () => {
+  useEffect(() => {
+    const titles: Record<ActiveView, string> = {
+      register: 'Order Register',
+      'new-slip': 'New Measurement Slip',
+      'edit-slip': 'Edit Measurement Slip',
+      customers: 'Customer Directory',
+    };
+    document.title = `${titles[view]} · Chief Tailors`;
+    mainRef.current?.focus();
+  }, [view]);
+
+  useEffect(() => {
+    const appShell = document.getElementById('app-shell');
+    if (!appShell) return;
+    appShell.inert = showSettings;
+  }, [showSettings]);
+
+  const refreshSettings = useCallback(async () => {
     try {
-      const [nextStats, nextSettings] = await Promise.all([
-        tailorApi.getStats(),
-        tailorApi.getSettings(),
-      ]);
-      setStats(nextStats);
-      setSettings(nextSettings);
-    } catch {
-      // ignore transient startup errors
+      setSettings(await tailorApi.getSettings());
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'Unable to load shop settings.');
     }
   }, []);
 
-  const fetchOrders = useCallback(async () => {
+  const fetchOrders = useCallback(async (query = searchQuery, pageIndex = ordersPage) => {
+    const requestId = ++ordersRequestId.current;
     setLoadingOrders(true);
     try {
-      const q = searchQuery.trim();
-      const rows = q
-        ? await tailorApi.searchSlips(q, 100)
-        : await tailorApi.listOrders(
-            filter === 'DueToday'
-              ? { dueToday: true, limit: 150 }
-              : { status: filter, limit: 150 }
-          );
-      setOrders(rows);
+      const q = query.trim();
+      const page = q
+        ? await tailorApi.searchSlips(q, 50, pageIndex * 50)
+        : await tailorApi.listOrders({ limit: 50, offset: pageIndex * 50 });
+      if (requestId === ordersRequestId.current) {
+        setOrders(page.items);
+        setOrdersHaveMore(page.hasMore);
+        setOrdersTotalCount(page.totalCount);
+      }
+    } catch (error) {
+      if (requestId === ordersRequestId.current) {
+        toast.error(error instanceof Error ? error.message : 'Unable to load slips.');
+      }
     } finally {
-      setLoadingOrders(false);
+      if (requestId === ordersRequestId.current) setLoadingOrders(false);
     }
-  }, [searchQuery, filter]);
+  }, [searchQuery, ordersPage]);
 
   useEffect(() => {
-    refreshStatsAndSettings();
-  }, [refreshStatsAndSettings]);
+    refreshSettings();
+  }, [refreshSettings]);
 
   useEffect(() => {
     const timer = setTimeout(() => {
       fetchOrders();
-    }, searchQuery.trim() ? 40 : 0);
-    return () => clearTimeout(timer);
-  }, [fetchOrders, searchQuery]);
+    }, searchQuery.trim() ? 120 : 0);
+    return () => {
+      clearTimeout(timer);
+      ordersRequestId.current += 1;
+    };
+  }, [fetchOrders, searchQuery, ordersRefreshTick]);
 
   const handleOpenSlip = useCallback(async (orderId: number, autoPrint = false) => {
-    const slip = await tailorApi.getSlip(orderId);
-    if (!slip) return;
-    setActiveSlip(slip);
-    setPrefillCustomer(null);
-    setView('edit-slip');
-    if (autoPrint) {
-      setTimeout(() => {
-        tailorApi.printSlip();
-      }, 150);
+    try {
+      const slip = await tailorApi.getSlip(orderId);
+      if (!slip) return;
+      setActiveSlip(slip);
+      setPrefillCustomer(null);
+      setView('edit-slip');
+      if (autoPrint) {
+        setAutoPrintRequestId((id) => id + 1);
+      }
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'Unable to open the slip.');
     }
   }, []);
 
@@ -140,37 +157,74 @@ export default function App() {
     []
   );
 
-  const handleQuickStatusChange = useCallback(
-    async (orderId: number, nextStatus: OrderStatus) => {
-      await tailorApi.updateOrderStatus(orderId, nextStatus);
-      await Promise.all([fetchOrders(), refreshStatsAndSettings()]);
+  const handleReuseCustomerFromOrder = useCallback(
+    async (customerId: number) => {
+      try {
+        const history = await tailorApi.getCustomerHistory(customerId, 1, 0);
+        if (!history) return;
+        handleCreateSlipForCustomer(history.customer, history.latestMeasurements);
+      } catch (error) {
+        toast.error(
+          error instanceof Error ? error.message : 'Unable to load customer measurements.'
+        );
+      }
     },
-    [fetchOrders, refreshStatsAndSettings]
+    [handleCreateSlipForCustomer]
   );
 
   const handleSlipSaved = useCallback(
-    async (saved: SlipRecord) => {
-      setActiveSlip(saved);
+    (saved: SlipRecord) => {
       setPrefillCustomer(null);
-      setView('edit-slip');
-      await Promise.all([fetchOrders(), refreshStatsAndSettings()]);
+      setSearchQuery('');
+      setOrdersPage(0);
+      setOrdersRefreshTick((tick) => tick + 1);
+      if (view === 'edit-slip') {
+        setActiveSlip(saved);
+      } else {
+        setActiveSlip(null);
+      }
     },
-    [fetchOrders, refreshStatsAndSettings]
+    [view]
   );
 
-  const handleSlipDeleted = useCallback(async () => {
+  const handleSlipDeleted = useCallback(() => {
     setActiveSlip(null);
+    setSearchQuery('');
+    setOrdersPage(0);
+    setOrdersRefreshTick((tick) => tick + 1);
     setView('register');
-    await Promise.all([fetchOrders(), refreshStatsAndSettings()]);
-  }, [fetchOrders, refreshStatsAndSettings]);
+  }, []);
 
   const handleExportBackup = useCallback(async () => {
-    const res = await tailorApi.exportBackup();
-    if (res.saved) {
-      setBackupNotice('Register backup exported');
-      setTimeout(() => setBackupNotice(null), 3000);
+    try {
+      const res = await tailorApi.exportBackup();
+      if (res.saved) {
+        toast.success('Register backup exported');
+      }
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'Unable to export the backup.');
     }
   }, []);
+
+  const handleRestoreBackup = useCallback(async () => {
+    try {
+      const result = await tailorApi.restoreBackup();
+      if (!result.restored) return;
+
+      setActiveSlip(null);
+      setPrefillCustomer(null);
+      setSearchQuery('');
+      setOrdersPage(0);
+      setView('register');
+      await Promise.all([refreshSettings(), fetchOrders('', 0)]);
+      toast.success('Register backup restored.', {
+        description: `Safety backup saved at ${result.safetyBackupPath}`,
+        duration: 10000,
+      });
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'Unable to restore the backup.');
+    }
+  }, [fetchOrders, refreshSettings]);
 
   // Global keyboard shortcuts: Ctrl+K or / -> Focus FTS5 Search, Ctrl+N -> New Slip
   useEffect(() => {
@@ -212,7 +266,7 @@ export default function App() {
   }, [handleCreateNewSlip]);
 
   function handleSearchKeyDown(e: React.KeyboardEvent<HTMLInputElement>) {
-    if (e.key === 'Enter' && orders.length > 0 && view === 'register') {
+    if (e.key === 'Enter' && orders.length === 1 && view === 'register') {
       e.preventDefault();
       handleOpenSlip(orders[0].order_id);
     } else if (e.key === 'Escape') {
@@ -222,17 +276,28 @@ export default function App() {
   }
 
   return (
-    <div className="min-h-screen flex bg-[#F8FAFC] text-slate-900">
+    <>
+      <div id="app-shell" className="min-h-screen print:min-h-0 flex print:block bg-[#F8FAFC] print:bg-white text-slate-900">
+        <a
+          href="#main-content"
+          className="no-print fixed left-4 top-4 z-[100] -translate-y-24 rounded-md bg-slate-950 px-4 py-2 text-sm font-semibold text-white focus:translate-y-0"
+        >
+          Skip to content
+        </a>
+        <Toaster />
       {/* Left Navigation Sidebar (248px desktop rail, hidden during print) */}
       <aside className="no-print w-62 shrink-0 bg-white border-r border-slate-200 flex flex-col justify-between">
         <div>
           {/* Brand Lockup */}
           <div className="px-5 py-5 border-b border-slate-200">
-            <div className="font-display text-base font-bold tracking-tight text-slate-950 whitespace-nowrap">
-              CHEEF TAILORS
+            <div
+              className="font-display text-base font-bold tracking-tight text-slate-950 truncate"
+              title={settings.shop_name_en || 'CHIEF TAILORS'}
+            >
+              {settings.shop_name_en || 'CHIEF TAILORS'}
             </div>
-            <div className="font-urdu text-lg font-bold text-emerald-800 leading-[1.6] mt-0.5" dir="rtl">
-              چیف ٹیلرز
+            <div className="font-urdu text-lg font-bold text-emerald-800 leading-[1.6] mt-0.5 truncate" dir="rtl">
+              {settings.shop_name_ur || 'چیف ٹیلرز'}
             </div>
           </div>
 
@@ -240,30 +305,8 @@ export default function App() {
           <nav className="p-3 space-y-1" aria-label="Primary Workspace">
             <button
               type="button"
-              onClick={() => setView('register')}
-              className={`w-full flex items-center justify-between px-3 py-2.5 rounded-md text-xs font-semibold transition-colors whitespace-nowrap ${
-                view === 'register'
-                  ? 'bg-emerald-800 text-white'
-                  : 'text-slate-700 hover:bg-slate-100 hover:text-slate-950'
-              }`}
-            >
-              <span className="inline-flex items-center gap-2.5">
-                <BookOpen className="w-4 h-4 shrink-0" />
-                <span>Order Register</span>
-              </span>
-              <span
-                className={`font-urdu text-xs leading-none ${
-                  view === 'register' ? 'text-emerald-100' : 'text-slate-400'
-                }`}
-                dir="rtl"
-              >
-                رجسٹر
-              </span>
-            </button>
-
-            <button
-              type="button"
               onClick={handleCreateNewSlip}
+              aria-current={view === 'new-slip' ? 'page' : undefined}
               className={`w-full flex items-center justify-between px-3 py-2.5 rounded-md text-xs font-semibold transition-colors whitespace-nowrap ${
                 view === 'new-slip'
                   ? 'bg-emerald-800 text-white'
@@ -286,7 +329,32 @@ export default function App() {
 
             <button
               type="button"
+              onClick={() => setView('register')}
+              aria-current={view === 'register' ? 'page' : undefined}
+              className={`w-full flex items-center justify-between px-3 py-2.5 rounded-md text-xs font-semibold transition-colors whitespace-nowrap ${
+                view === 'register'
+                  ? 'bg-emerald-800 text-white'
+                  : 'text-slate-700 hover:bg-slate-100 hover:text-slate-950'
+              }`}
+            >
+              <span className="inline-flex items-center gap-2.5">
+                <BookOpen className="w-4 h-4 shrink-0" />
+                <span>Order Register</span>
+              </span>
+              <span
+                className={`font-urdu text-xs leading-none ${
+                  view === 'register' ? 'text-emerald-100' : 'text-slate-400'
+                }`}
+                dir="rtl"
+              >
+                رجسٹر
+              </span>
+            </button>
+
+            <button
+              type="button"
               onClick={() => setView('customers')}
+              aria-current={view === 'customers' ? 'page' : undefined}
               className={`w-full flex items-center justify-between px-3 py-2.5 rounded-md text-xs font-semibold transition-colors whitespace-nowrap ${
                 view === 'customers'
                   ? 'bg-emerald-800 text-white'
@@ -295,7 +363,7 @@ export default function App() {
             >
               <span className="inline-flex items-center gap-2.5">
                 <Users className="w-4 h-4 shrink-0" />
-                <span>Customers ({stats.totalCustomers})</span>
+                <span>Customers</span>
               </span>
               <span
                 className={`font-urdu text-xs leading-none ${
@@ -342,6 +410,7 @@ export default function App() {
           <button
             type="button"
             onClick={() => setShowSettings(true)}
+            ref={settingsButtonRef}
             className="w-full flex items-center gap-2 px-3 py-2 text-xs font-medium text-slate-700 hover:text-slate-950 hover:bg-slate-100 rounded-md transition-colors whitespace-nowrap"
           >
             <Settings className="w-3.5 h-3.5 shrink-0" />
@@ -357,11 +426,14 @@ export default function App() {
             <span>Export Register Backup</span>
           </button>
 
-          {backupNotice && (
-            <div className="px-3 py-1.5 text-[11px] font-medium text-emerald-800 bg-emerald-50 border border-emerald-200 rounded">
-              {backupNotice}
-            </div>
-          )}
+          <button
+            type="button"
+            onClick={handleRestoreBackup}
+            className="w-full flex items-center gap-2 px-3 py-2 text-xs font-medium text-slate-700 hover:text-slate-950 hover:bg-slate-100 rounded-md transition-colors whitespace-nowrap"
+          >
+            <Upload className="w-3.5 h-3.5 shrink-0" />
+            <span>Restore Register Backup</span>
+          </button>
         </div>
       </aside>
 
@@ -370,13 +442,18 @@ export default function App() {
         {/* Top Search & Quick Action Header (hidden when printing) */}
         <header className="no-print bg-white border-b border-slate-200 px-6 py-3 flex items-center justify-between gap-8">
           <div className="flex-1 max-w-2xl relative">
+            <label htmlFor="global-slip-search" className="sr-only">
+              Search slips
+            </label>
             <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
+              id="global-slip-search"
               ref={searchInputRef}
               type="text"
               value={searchQuery}
               onChange={(e) => {
                 setSearchQuery(e.target.value);
+                setOrdersPage(0);
                 if (view !== 'register') setView('register');
               }}
               onKeyDown={handleSearchKeyDown}
@@ -386,7 +463,10 @@ export default function App() {
             {searchQuery && (
               <button
                 type="button"
-                onClick={() => setSearchQuery('')}
+                onClick={() => {
+                  setSearchQuery('');
+                  setOrdersPage(0);
+                }}
                 className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-700"
                 aria-label="Clear search"
               >
@@ -408,20 +488,23 @@ export default function App() {
         </header>
 
         {/* Active Workspace Viewport */}
-        <main className="flex-1 p-6 max-w-[1440px] w-full mx-auto">
+        <main
+          id="main-content"
+          ref={mainRef}
+          tabIndex={-1}
+          className="flex-1 p-6 print:p-0 max-w-[1440px] print:max-w-none w-full mx-auto"
+        >
           {view === 'register' && (
             <OrdersRegister
-              stats={stats}
               orders={orders}
               loading={loadingOrders}
               searchQuery={searchQuery}
-              filter={filter}
-              onFilterChange={(next) => {
-                setSearchQuery('');
-                setFilter(next);
-              }}
+              page={ordersPage}
+              hasMore={ordersHaveMore}
+              totalCount={ordersTotalCount}
+              onPageChange={setOrdersPage}
               onOpenSlip={handleOpenSlip}
-              onQuickStatusChange={handleQuickStatusChange}
+              onNewSlipForCustomer={handleReuseCustomerFromOrder}
               onCreateNewSlip={handleCreateNewSlip}
             />
           )}
@@ -442,6 +525,7 @@ export default function App() {
             <SlipWorkspace
               mode="edit"
               initialSlip={activeSlip}
+              autoPrintRequestId={autoPrintRequestId}
               settings={settings}
               onSaved={handleSlipSaved}
               onDeleted={handleSlipDeleted}
@@ -453,21 +537,27 @@ export default function App() {
             <CustomersDirectory
               onOpenSlip={(orderId) => handleOpenSlip(orderId)}
               onCreateSlipForCustomer={handleCreateSlipForCustomer}
+              onCustomerDeleted={fetchOrders}
             />
           )}
         </main>
       </div>
+    </div>
 
       {showSettings && (
         <ShopSettingsModal
           settings={settings}
-          onClose={() => setShowSettings(false)}
+          onClose={() => {
+            setShowSettings(false);
+            setTimeout(() => settingsButtonRef.current?.focus(), 0);
+          }}
           onSave={async (next) => {
             const updated = await tailorApi.updateSettings(next);
             setSettings(updated);
+            toast.success('Shop settings updated');
           }}
         />
       )}
-    </div>
+    </>
   );
 }

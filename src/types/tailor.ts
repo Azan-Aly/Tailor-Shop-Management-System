@@ -1,5 +1,3 @@
-export type OrderStatus = 'Pending' | 'Stitching' | 'Ready' | 'Delivered';
-
 export interface MeasurementFields {
   lambai: string;       // لمبائی (Length)
   bazu: string;         // بازو (Sleeve)
@@ -31,7 +29,6 @@ export interface Customer {
   order_count?: number;
   last_order_date?: string | null;
   latest_slip_no?: string | null;
-  outstanding_balance?: number;
 }
 
 export interface Order {
@@ -43,7 +40,6 @@ export interface Order {
   stitching_details: string;
   total_amount: number;
   advance_paid: number;
-  status: OrderStatus;
   created_at: string;
 }
 
@@ -59,23 +55,16 @@ export interface SearchResult {
   slip_no: string;
   full_name: string;
   phone: string;
-  status: OrderStatus;
+  address?: string;
   order_date: string;
   return_date: string;
-  total_amount: number;
-  advance_paid: number;
   stitching_details: string;
 }
 
-export interface DashboardStats {
-  totalOrders: number;
-  pendingCount: number;
-  stitchingCount: number;
-  readyCount: number;
-  deliveredCount: number;
-  dueTodayCount: number;
-  totalCustomers: number;
-  outstandingBalance: number;
+export interface SearchPage<T> {
+  items: T[];
+  hasMore: boolean;
+  totalCount: number;
 }
 
 export interface ShopSettings {
@@ -105,7 +94,6 @@ export interface CreateSlipInput {
     stitching_details?: string;
     total_amount: number;
     advance_paid: number;
-    status?: OrderStatus;
   };
   measurements: MeasurementFields;
 }
@@ -125,7 +113,6 @@ export interface UpdateSlipInput {
     stitching_details?: string;
     total_amount: number;
     advance_paid: number;
-    status: OrderStatus;
   };
   measurements: MeasurementFields;
 }
@@ -133,6 +120,7 @@ export interface UpdateSlipInput {
 export interface CustomerHistory {
   customer: Customer;
   orders: SlipRecord[];
+  hasMore: boolean;
   latestMeasurements: MeasurementFields | null;
 }
 

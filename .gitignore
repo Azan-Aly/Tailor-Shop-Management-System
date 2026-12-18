@@ -1,8 +1,14 @@
 node_modules/
 build/
 dist/
+out/
+release/
 coverage/
 .DS_Store
 *.log
 .env*
 !.env.example
+data/
+*.db
+*.db-shm
+*.db-wal
