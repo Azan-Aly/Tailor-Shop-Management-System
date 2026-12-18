@@ -40,6 +40,7 @@ export interface TailorDatabaseService {
   exportAllData(): TailorBackup;
   restoreAllData(backup: unknown): { customerCount: number; slipCount: number };
   backupToFile(destPath: string): Promise<void>;
+  getMutationCount(): number;
   close(): void;
 }
 
@@ -225,14 +226,22 @@ function todayISO(): string {
   return `${y}-${m}-${d}`;
 }
 
-function makeFtsExpression(query: string): string {
+function tokenizeSearchTerms(query: string): string[] {
   return query
     .replace(/[^\p{L}\p{N}]+/gu, ' ')
     .trim()
     .split(/\s+/)
-    .filter(Boolean)
+    .filter(Boolean);
+}
+
+function makeFtsExpression(query: string): string {
+  return tokenizeSearchTerms(query)
     .map((token) => `"${token.replace(/"/g, '""')}"*`)
     .join(' AND ');
+}
+
+function escapeFtsPhrase(value: string): string {
+  return `"${value.replace(/"/g, '""')}"`;
 }
 
 function normalizePage(limit = 50, offset = 0): { limit: number; offset: number } {
@@ -240,6 +249,195 @@ function normalizePage(limit = 50, offset = 0): { limit: number; offset: number 
     limit: Math.min(200, Math.max(1, Math.trunc(limit) || 50)),
     offset: Math.max(0, Math.trunc(offset) || 0),
   };
+}
+
+const REQUIRED_SCHEMA_COLUMNS: Record<string, string[]> = {
+  customers: ['id', 'full_name', 'phone', 'address', 'created_at'],
+  orders: [
+    'id',
+    'slip_no',
+    'customer_id',
+    'order_date',
+    'return_date',
+    'stitching_details',
+    'total_amount',
+    'advance_paid',
+    'created_at',
+  ],
+  measurements: [
+    'order_id',
+    'customer_id',
+    'lambai',
+    'bazu',
+    'teera',
+    'gala',
+    'chhati',
+    'kamar',
+    'half_chhati',
+    'half_kamar',
+    'ghera',
+    'moda',
+    'shalwar',
+    'paincha',
+  ],
+  shop_settings: ['key', 'value'],
+};
+
+async function renameWithRetry(src: string, dest: string): Promise<void> {
+  const maxAttempts = 4;
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    try {
+      fs.renameSync(src, dest);
+      return;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException | undefined)?.code;
+      if (attempt < maxAttempts && (code === 'EPERM' || code === 'EBUSY' || code === 'EACCES')) {
+        await new Promise((resolve) => setTimeout(resolve, attempt * 60));
+        continue;
+      }
+      throw error;
+    }
+  }
+}
+
+export function validateTailorDatabaseFile(filePath: string): {
+  customerCount: number;
+  slipCount: number;
+} {
+  let candidateDb: Database.Database;
+  try {
+    candidateDb = new Database(filePath, { readonly: true, fileMustExist: true });
+  } catch {
+    throw new Error('The selected file is not a valid Chief Tailors database backup.');
+  }
+
+  try {
+    let integrity: unknown;
+    try {
+      integrity = candidateDb.pragma('integrity_check', { simple: true });
+    } catch {
+      throw new Error('The selected file is not a valid Chief Tailors database backup.');
+    }
+    if (integrity !== 'ok') {
+      throw new Error('The selected database backup failed integrity verification.');
+    }
+
+    const existingTables = new Set(
+      (
+        candidateDb
+          .prepare(`SELECT name FROM sqlite_master WHERE type = 'table'`)
+          .all() as Array<{ name: string }>
+      ).map((row) => row.name)
+    );
+
+    for (const [table, requiredCols] of Object.entries(REQUIRED_SCHEMA_COLUMNS)) {
+      if (!existingTables.has(table)) {
+        throw new Error(
+          `The selected database is not a valid Chief Tailors backup (missing table "${table}").`
+        );
+      }
+      const actualCols = new Set(
+        (candidateDb.prepare(`PRAGMA table_info("${table}")`).all() as Array<{ name: string }>).map(
+          (col) => col.name
+        )
+      );
+      for (const col of requiredCols) {
+        if (!actualCols.has(col)) {
+          throw new Error(
+            `The selected database is not a valid Chief Tailors backup (missing column "${table}.${col}").`
+          );
+        }
+      }
+    }
+
+    const counts = candidateDb
+      .prepare(
+        'SELECT (SELECT COUNT(*) FROM customers) AS customers, (SELECT COUNT(*) FROM orders) AS slips'
+      )
+      .get() as { customers: number; slips: number };
+    return { customerCount: counts.customers, slipCount: counts.slips };
+  } finally {
+    candidateDb.close();
+  }
+}
+
+export async function restoreDatabaseFileAtomically(
+  sourcePath: string,
+  targetDbPath: string
+): Promise<{ customerCount: number; slipCount: number }> {
+  if (path.resolve(sourcePath).toLowerCase() === path.resolve(targetDbPath).toLowerCase()) {
+    throw new Error('Cannot restore the active live database file onto itself.');
+  }
+
+  const counts = validateTailorDatabaseFile(sourcePath);
+
+  fs.mkdirSync(path.dirname(targetDbPath), { recursive: true });
+  const suffix = `${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 8)}`;
+  const stagedPath = `${targetDbPath}.restore.${suffix}.tmp`;
+  const rollbackPath = `${targetDbPath}.rollback.${suffix}.bak`;
+
+  const sourceDb = new Database(sourcePath, { readonly: true, fileMustExist: true });
+  try {
+    await sourceDb.backup(stagedPath);
+  } catch (error) {
+    try {
+      if (fs.existsSync(stagedPath)) fs.unlinkSync(stagedPath);
+    } catch {
+      // Best-effort cleanup
+    }
+    throw error;
+  } finally {
+    sourceDb.close();
+  }
+
+  try {
+    validateTailorDatabaseFile(stagedPath);
+  } catch (error) {
+    try {
+      if (fs.existsSync(stagedPath)) fs.unlinkSync(stagedPath);
+    } catch {
+      // Best-effort cleanup
+    }
+    throw error;
+  }
+
+  let movedOriginal = false;
+  try {
+    if (fs.existsSync(targetDbPath)) {
+      await renameWithRetry(targetDbPath, rollbackPath);
+      movedOriginal = true;
+    }
+    for (const walSuffix of ['-wal', '-shm']) {
+      if (fs.existsSync(`${targetDbPath}${walSuffix}`)) {
+        fs.unlinkSync(`${targetDbPath}${walSuffix}`);
+      }
+    }
+    await renameWithRetry(stagedPath, targetDbPath);
+  } catch (error) {
+    try {
+      if (fs.existsSync(stagedPath)) fs.unlinkSync(stagedPath);
+    } catch {
+      // Best-effort cleanup
+    }
+    if (movedOriginal && fs.existsSync(rollbackPath) && !fs.existsSync(targetDbPath)) {
+      try {
+        await renameWithRetry(rollbackPath, targetDbPath);
+      } catch {
+        // Leave rollback file intact for manual recovery
+      }
+    }
+    throw error;
+  }
+
+  if (movedOriginal && fs.existsSync(rollbackPath)) {
+    try {
+      fs.unlinkSync(rollbackPath);
+    } catch {
+      // Best-effort cleanup
+    }
+  }
+
+  return counts;
 }
 
 export function createTailorDatabase(dbPath: string): TailorDatabaseService {
@@ -312,6 +510,13 @@ export function createTailorDatabase(dbPath: string): TailorDatabaseService {
         tokenize = 'unicode61'
     );
 
+    CREATE VIRTUAL TABLE IF NOT EXISTS slip_no_search USING fts5(
+        customer_id UNINDEXED,
+        order_id UNINDEXED,
+        slip_no,
+        tokenize = 'trigram'
+    );
+
     CREATE VIRTUAL TABLE IF NOT EXISTS customer_search USING fts5(
         customer_id UNINDEXED,
         full_name,
@@ -363,20 +568,30 @@ export function createTailorDatabase(dbPath: string): TailorDatabaseService {
   db.exec(`
     CREATE INDEX IF NOT EXISTS idx_customers_phone_digits ON customers(phone_digits);
     CREATE INDEX IF NOT EXISTS idx_orders_customer_id_desc ON orders(customer_id, id DESC);
+    CREATE INDEX IF NOT EXISTS idx_orders_numeric_slip_no
+      ON orders(CAST(slip_no AS INTEGER))
+      WHERE slip_no GLOB '[0-9]*' AND slip_no NOT GLOB '*[^0-9]*';
   `);
 
   const upsertFtsStmt = db.prepare(`
-    INSERT INTO slip_search (customer_id, order_id, slip_no, stitching_details)
+    INSERT INTO slip_search (rowid, customer_id, order_id, slip_no, stitching_details)
+    VALUES (?, ?, ?, ?, ?)
+  `);
+  const upsertSlipNoFtsStmt = db.prepare(`
+    INSERT INTO slip_no_search (rowid, customer_id, order_id, slip_no)
     VALUES (?, ?, ?, ?)
   `);
-  const deleteFtsByOrderStmt = db.prepare(`DELETE FROM slip_search WHERE order_id = ?`);
+  const deleteFtsByOrderStmt = db.prepare(`DELETE FROM slip_search WHERE rowid = ?`);
+  const deleteSlipNoFtsByOrderStmt = db.prepare(`DELETE FROM slip_no_search WHERE rowid = ?`);
+  const deleteCustomerSearchStmt = db.prepare(`DELETE FROM customer_search WHERE rowid = ?`);
+  const deletePhoneSearchStmt = db.prepare(`DELETE FROM phone_search WHERE rowid = ?`);
   const upsertCustomerSearchStmt = db.prepare(`
-    INSERT INTO customer_search (customer_id, full_name, address)
-    VALUES (?, ?, ?)
+    INSERT INTO customer_search (rowid, customer_id, full_name, address)
+    VALUES (?, ?, ?, ?)
   `);
   const upsertPhoneSearchStmt = db.prepare(`
-    INSERT INTO phone_search (customer_id, phone_digits)
-    VALUES (?, ?)
+    INSERT INTO phone_search (rowid, customer_id, phone_digits)
+    VALUES (?, ?, ?)
   `);
 
   function syncCustomerSearch(customerId: number): void {
@@ -386,11 +601,16 @@ export function createTailorDatabase(dbPath: string): TailorDatabaseService {
       | { id: number; full_name: string; address: string; phone: string }
       | undefined;
 
-    db.prepare(`DELETE FROM customer_search WHERE customer_id = ?`).run(customerId);
-    db.prepare(`DELETE FROM phone_search WHERE customer_id = ?`).run(customerId);
+    deleteCustomerSearchStmt.run(customerId);
+    deletePhoneSearchStmt.run(customerId);
     if (customer) {
-      upsertCustomerSearchStmt.run(customer.id, customer.full_name, customer.address ?? '');
-      upsertPhoneSearchStmt.run(customer.id, customer.phone.replace(/\D/g, ''));
+      upsertCustomerSearchStmt.run(
+        customer.id,
+        customer.id,
+        customer.full_name,
+        customer.address ?? ''
+      );
+      upsertPhoneSearchStmt.run(customer.id, customer.id, customer.phone.replace(/\D/g, ''));
     }
   }
 
@@ -406,13 +626,16 @@ export function createTailorDatabase(dbPath: string): TailorDatabaseService {
       | undefined;
 
     deleteFtsByOrderStmt.run(orderId);
+    deleteSlipNoFtsByOrderStmt.run(orderId);
     if (row) {
       upsertFtsStmt.run(
+        row.order_id,
         row.customer_id,
         row.order_id,
         row.slip_no,
         row.stitching_details ?? ''
       );
+      upsertSlipNoFtsStmt.run(row.order_id, row.customer_id, row.order_id, row.slip_no);
     }
   }
 
@@ -448,37 +671,58 @@ export function createTailorDatabase(dbPath: string): TailorDatabaseService {
 
   ensureSettings();
 
+  const FTS_ROWID_SCHEMA_VERSION = 3;
+  const userVersion = Number(db.pragma('user_version', { simple: true }) ?? 0);
   const orderCount = (db.prepare(`SELECT COUNT(*) AS cnt FROM orders`).get() as { cnt: number }).cnt;
   const ftsCount = (db.prepare(`SELECT COUNT(*) AS cnt FROM slip_search`).get() as { cnt: number }).cnt;
+  const slipNoFtsCount = (db.prepare(`SELECT COUNT(*) AS cnt FROM slip_no_search`).get() as { cnt: number }).cnt;
   const customerCount = (db.prepare(`SELECT COUNT(*) AS cnt FROM customers`).get() as { cnt: number }).cnt;
   const customerFtsCount = (db.prepare(`SELECT COUNT(*) AS cnt FROM customer_search`).get() as { cnt: number }).cnt;
   const phoneFtsCount = (db.prepare(`SELECT COUNT(*) AS cnt FROM phone_search`).get() as { cnt: number }).cnt;
   if (
+    userVersion < FTS_ROWID_SCHEMA_VERSION ||
     orderCount !== ftsCount ||
+    orderCount !== slipNoFtsCount ||
     customerCount !== customerFtsCount ||
     customerCount !== phoneFtsCount
   ) {
     const rebuildTx = db.transaction(() => {
       db.prepare(`DELETE FROM slip_search`).run();
       db.prepare(`
-        INSERT INTO slip_search (customer_id, order_id, slip_no, stitching_details)
-        SELECT customer_id, id, slip_no, COALESCE(stitching_details, '')
+        INSERT INTO slip_search (rowid, customer_id, order_id, slip_no, stitching_details)
+        SELECT id, customer_id, id, slip_no, COALESCE(stitching_details, '')
+        FROM orders
+      `).run();
+      db.prepare(`DELETE FROM slip_no_search`).run();
+      db.prepare(`
+        INSERT INTO slip_no_search (rowid, customer_id, order_id, slip_no)
+        SELECT id, customer_id, id, slip_no
         FROM orders
       `).run();
       db.prepare(`DELETE FROM customer_search`).run();
       db.prepare(`
-        INSERT INTO customer_search (customer_id, full_name, address)
-        SELECT id, full_name, COALESCE(address, '')
+        INSERT INTO customer_search (rowid, customer_id, full_name, address)
+        SELECT id, id, full_name, COALESCE(address, '')
         FROM customers
       `).run();
       db.prepare(`DELETE FROM phone_search`).run();
       db.prepare(`
-        INSERT INTO phone_search (customer_id, phone_digits)
-        SELECT id, digits_only(phone)
+        INSERT INTO phone_search (rowid, customer_id, phone_digits)
+        SELECT id, id, digits_only(phone)
         FROM customers
       `).run();
     });
     rebuildTx();
+    if (userVersion < FTS_ROWID_SCHEMA_VERSION) {
+      db.pragma(`user_version = ${FTS_ROWID_SCHEMA_VERSION}`);
+    }
+  }
+
+  let mutationCount = 0;
+  let backupQueue: Promise<void> = Promise.resolve();
+
+  function markMutated(): void {
+    mutationCount += 1;
   }
 
   function getSlip(orderId: number): SlipRecord | null {
@@ -525,8 +769,9 @@ export function createTailorDatabase(dbPath: string): TailorDatabaseService {
     getNextSlipNo(): string {
       const row = db
         .prepare(
-          `SELECT MAX(CASE WHEN slip_no GLOB '[0-9]*' THEN CAST(slip_no AS INTEGER) END) AS max_num
-           FROM orders`
+          `SELECT MAX(CAST(slip_no AS INTEGER)) AS max_num
+           FROM orders
+           WHERE slip_no GLOB '[0-9]*' AND slip_no NOT GLOB '*[^0-9]*'`
         )
         .get() as { max_num: number | null };
       return String(Math.max(3097, row.max_num ?? 0) + 1);
@@ -539,9 +784,82 @@ export function createTailorDatabase(dbPath: string): TailorDatabaseService {
         return this.listOrders({ limit, offset });
       }
 
+      const tokens = tokenizeSearchTerms(q);
       const matchExpression = makeFtsExpression(q);
       const digits = q.replace(/\D/g, '');
       const slipToken = q.replace(/^#+/, '').trim();
+      const isSingleSlipLikeToken = slipToken.length >= 1 && !/\s/.test(slipToken) && /\d/.test(slipToken);
+
+      function buildSingleTermOrderUnion(term: string): { sql: string; params: Array<string | number> } {
+        const termFts = `"${term.replace(/"/g, '""')}"*`;
+        const termDigits = term.replace(/\D/g, '');
+        const parts: string[] = [
+          `SELECT order_id FROM slip_search WHERE slip_search MATCH ?`,
+          `SELECT o.id AS order_id
+           FROM orders o
+           JOIN customer_search cs ON cs.customer_id = o.customer_id
+           WHERE customer_search MATCH ?`,
+        ];
+        const termParams: Array<string | number> = [termFts, termFts];
+        if (term.length >= 3 && /\d/.test(term)) {
+          parts.push(`SELECT order_id FROM slip_no_search WHERE slip_no_search MATCH ?`);
+          termParams.push(escapeFtsPhrase(term));
+        }
+        if (termDigits.length >= 3) {
+          parts.push(
+            `SELECT o.id AS order_id
+             FROM orders o
+             JOIN phone_search ps ON ps.customer_id = o.customer_id
+             WHERE phone_search MATCH ?`
+          );
+          termParams.push(termDigits);
+        }
+        return { sql: parts.join(' UNION '), params: termParams };
+      }
+
+      function executeMatchedOrderQuery(
+        matchedSql: string,
+        matchedParams: Array<string | number>
+      ): SearchPage<SearchResult> {
+        const matchedCte = `WITH matched AS (${matchedSql})`;
+        const rows = db
+          .prepare(
+            `${matchedCte}
+             SELECT
+              COUNT(*) OVER() AS total_count,
+              o.customer_id,
+              o.id AS order_id,
+              o.slip_no,
+              c.full_name,
+              c.phone,
+              c.address,
+              o.order_date,
+              o.return_date,
+              o.stitching_details
+             FROM matched m
+             JOIN orders o ON o.id = m.order_id
+             JOIN customers c ON c.id = o.customer_id
+             ORDER BY (CASE WHEN o.slip_no = ? THEN 0 ELSE 1 END), o.id DESC
+             LIMIT ? OFFSET ?`
+          )
+          .all(...matchedParams, slipToken, limit + 1, offset) as Array<
+          SearchResult & { total_count: number }
+        >;
+
+        let totalCount = rows[0]?.total_count ?? 0;
+        if (rows.length === 0 && offset > 0) {
+          const totalRow = db
+            .prepare(`${matchedCte} SELECT COUNT(*) AS cnt FROM matched`)
+            .get(...matchedParams) as { cnt: number };
+          totalCount = totalRow.cnt;
+        }
+
+        const hasMore = rows.length > limit;
+        if (hasMore) rows.pop();
+        const items: SearchResult[] = rows.map(({ total_count: _ignored, ...rest }) => rest);
+        return { items, hasMore, totalCount };
+      }
+
       const unionParts: string[] = [];
       const params: Array<string | number> = [];
 
@@ -557,12 +875,17 @@ export function createTailorDatabase(dbPath: string): TailorDatabaseService {
         params.push(matchExpression);
       }
 
-      if (slipToken.length >= 2) {
-        unionParts.push(`SELECT id AS order_id FROM orders WHERE slip_no LIKE ?`);
-        params.push(`%${slipToken}%`);
+      if (isSingleSlipLikeToken) {
+        if (slipToken.length >= 3) {
+          unionParts.push(`SELECT order_id FROM slip_no_search WHERE slip_no_search MATCH ?`);
+          params.push(escapeFtsPhrase(slipToken));
+        } else {
+          unionParts.push(`SELECT id AS order_id FROM orders WHERE slip_no = ?`);
+          params.push(slipToken);
+        }
       }
 
-      if (digits.length >= 3) {
+      if (digits.length >= 3 && !/[\p{L}]/u.test(q)) {
         unionParts.push(
           `SELECT o.id AS order_id
            FROM orders o
@@ -570,7 +893,7 @@ export function createTailorDatabase(dbPath: string): TailorDatabaseService {
            WHERE phone_search MATCH ?`
         );
         params.push(digits);
-      } else if (digits.length > 0) {
+      } else if (digits.length > 0 && !/[\p{L}]/u.test(q)) {
         unionParts.push(
           `SELECT o.id AS order_id
            FROM orders o
@@ -584,34 +907,21 @@ export function createTailorDatabase(dbPath: string): TailorDatabaseService {
         return { items: [], hasMore: false, totalCount: 0 };
       }
 
-      const matchedCte = `WITH matched AS (${unionParts.join(' UNION ')})`;
-      const totalRow = db
-        .prepare(`${matchedCte} SELECT COUNT(*) AS cnt FROM matched`)
-        .get(...params) as { cnt: number };
+      const primaryResult = executeMatchedOrderQuery(unionParts.join(' UNION '), params);
+      if (primaryResult.totalCount > 0 || tokens.length < 2) {
+        return primaryResult;
+      }
 
-      const rows = db
-        .prepare(
-          `${matchedCte}
-           SELECT
-            o.customer_id,
-            o.id AS order_id,
-            o.slip_no,
-            c.full_name,
-            c.phone,
-            c.address,
-            o.order_date,
-            o.return_date,
-            o.stitching_details
-           FROM matched m
-           JOIN orders o ON o.id = m.order_id
-           JOIN customers c ON c.id = o.customer_id
-           ORDER BY (CASE WHEN o.slip_no = ? THEN 0 ELSE 1 END), o.id DESC
-           LIMIT ? OFFSET ?`
-        )
-        .all(...params, slipToken, limit + 1, offset) as SearchResult[];
-      const hasMore = rows.length > limit;
-      if (hasMore) rows.pop();
-      return { items: rows, hasMore, totalCount: totalRow.cnt };
+      // Cross-field fallback for multi-term queries such as "Ali 3098" or "Akram 8890"
+      const cappedTokens = tokens.slice(0, 4);
+      const intersectParts: string[] = [];
+      const intersectParams: Array<string | number> = [];
+      for (const token of cappedTokens) {
+        const sub = buildSingleTermOrderUnion(token);
+        intersectParts.push(`SELECT order_id FROM (${sub.sql})`);
+        intersectParams.push(...sub.params);
+      }
+      return executeMatchedOrderQuery(intersectParts.join(' INTERSECT '), intersectParams);
     },
 
     listOrders(filter?: { limit?: number; offset?: number }): SearchPage<SearchResult> {
@@ -662,6 +972,7 @@ export function createTailorDatabase(dbPath: string): TailorDatabaseService {
 
       const fullName = input.customer.full_name.trim();
       const phone = input.customer.phone.trim();
+      const hasAddress = input.customer.address !== undefined;
       const address = (input.customer.address ?? '').trim();
 
       if (!fullName || !phone) {
@@ -672,9 +983,15 @@ export function createTailorDatabase(dbPath: string): TailorDatabaseService {
         let customerId = input.customer_id;
 
         if (customerId) {
-          db.prepare(
-            `UPDATE customers SET full_name = ?, phone = ?, phone_digits = ?, address = ? WHERE id = ?`
-          ).run(fullName, phone, phone.replace(/\D/g, ''), address, customerId);
+          if (hasAddress) {
+            db.prepare(
+              `UPDATE customers SET full_name = ?, phone = ?, phone_digits = ?, address = ? WHERE id = ?`
+            ).run(fullName, phone, phone.replace(/\D/g, ''), address, customerId);
+          } else {
+            db.prepare(
+              `UPDATE customers SET full_name = ?, phone = ?, phone_digits = ? WHERE id = ?`
+            ).run(fullName, phone, phone.replace(/\D/g, ''), customerId);
+          }
           syncFtsForCustomer(customerId);
         } else {
           const custRes = db
@@ -732,6 +1049,7 @@ export function createTailorDatabase(dbPath: string): TailorDatabaseService {
       });
 
       const createdOrderId = tx();
+      markMutated();
       const record = getSlip(createdOrderId);
       if (!record) {
         throw new Error('Failed to load created slip.');
@@ -751,16 +1069,28 @@ export function createTailorDatabase(dbPath: string): TailorDatabaseService {
         throw new Error(`Slip #${slipNo} is already assigned to another order.`);
       }
 
+      const hasAddress = input.customer.address !== undefined;
       const tx = db.transaction(() => {
-        db.prepare(
-          `UPDATE customers SET full_name = ?, phone = ?, phone_digits = ?, address = ? WHERE id = ?`
-        ).run(
-          input.customer.full_name.trim(),
-          input.customer.phone.trim(),
-          input.customer.phone.replace(/\D/g, ''),
-          (input.customer.address ?? '').trim(),
-          input.customer.id
-        );
+        if (hasAddress) {
+          db.prepare(
+            `UPDATE customers SET full_name = ?, phone = ?, phone_digits = ?, address = ? WHERE id = ?`
+          ).run(
+            input.customer.full_name.trim(),
+            input.customer.phone.trim(),
+            input.customer.phone.replace(/\D/g, ''),
+            (input.customer.address ?? '').trim(),
+            input.customer.id
+          );
+        } else {
+          db.prepare(
+            `UPDATE customers SET full_name = ?, phone = ?, phone_digits = ? WHERE id = ?`
+          ).run(
+            input.customer.full_name.trim(),
+            input.customer.phone.trim(),
+            input.customer.phone.replace(/\D/g, ''),
+            input.customer.id
+          );
+        }
 
         db.prepare(
           `UPDATE orders
@@ -819,6 +1149,7 @@ export function createTailorDatabase(dbPath: string): TailorDatabaseService {
       });
 
       tx();
+      markMutated();
       const updated = getSlip(input.order_id);
       if (!updated) {
         throw new Error('Slip not found after update.');
@@ -829,19 +1160,28 @@ export function createTailorDatabase(dbPath: string): TailorDatabaseService {
     deleteOrder(orderId: number): void {
       const tx = db.transaction(() => {
         deleteFtsByOrderStmt.run(orderId);
+        deleteSlipNoFtsByOrderStmt.run(orderId);
         db.prepare(`DELETE FROM orders WHERE id = ?`).run(orderId);
       });
       tx();
+      markMutated();
     },
 
     deleteCustomer(customerId: number): void {
       const tx = db.transaction(() => {
-        db.prepare(`DELETE FROM slip_search WHERE customer_id = ?`).run(customerId);
-        db.prepare(`DELETE FROM customer_search WHERE customer_id = ?`).run(customerId);
-        db.prepare(`DELETE FROM phone_search WHERE customer_id = ?`).run(customerId);
+        const orderRows = db
+          .prepare(`SELECT id FROM orders WHERE customer_id = ?`)
+          .all(customerId) as Array<{ id: number }>;
+        for (const row of orderRows) {
+          deleteFtsByOrderStmt.run(row.id);
+          deleteSlipNoFtsByOrderStmt.run(row.id);
+        }
+        deleteCustomerSearchStmt.run(customerId);
+        deletePhoneSearchStmt.run(customerId);
         db.prepare(`DELETE FROM customers WHERE id = ?`).run(customerId);
       });
       tx();
+      markMutated();
     },
 
     listCustomers(query = '', requestedLimit = 50, requestedOffset = 0): SearchPage<Customer> {
@@ -850,6 +1190,7 @@ export function createTailorDatabase(dbPath: string): TailorDatabaseService {
       const digits = q.replace(/\D/g, '');
       const slipToken = q.replace(/^#+/, '').trim();
       const matchExpression = makeFtsExpression(q);
+      const isSingleSlipLikeToken = slipToken.length >= 1 && !/\s/.test(slipToken) && /\d/.test(slipToken);
 
       let totalCount = 0;
       let baseRows: Customer[] = [];
@@ -875,14 +1216,19 @@ export function createTailorDatabase(dbPath: string): TailorDatabaseService {
           unionParts.push(`SELECT customer_id FROM slip_search WHERE slip_search MATCH ?`);
           params.push(matchExpression);
         }
-        if (slipToken.length >= 2) {
-          unionParts.push(`SELECT customer_id FROM orders WHERE slip_no LIKE ?`);
-          params.push(`%${slipToken}%`);
+        if (isSingleSlipLikeToken) {
+          if (slipToken.length >= 3) {
+            unionParts.push(`SELECT customer_id FROM slip_no_search WHERE slip_no_search MATCH ?`);
+            params.push(escapeFtsPhrase(slipToken));
+          } else {
+            unionParts.push(`SELECT customer_id FROM orders WHERE slip_no = ?`);
+            params.push(slipToken);
+          }
         }
-        if (digits.length >= 3) {
+        if (digits.length >= 3 && !/[\p{L}]/u.test(q)) {
           unionParts.push(`SELECT customer_id FROM phone_search WHERE phone_search MATCH ?`);
           params.push(digits);
-        } else if (digits.length > 0) {
+        } else if (digits.length > 0 && !/[\p{L}]/u.test(q)) {
           unionParts.push(`SELECT id AS customer_id FROM customers WHERE phone_digits LIKE ?`);
           params.push(`${digits}%`);
         }
@@ -892,21 +1238,27 @@ export function createTailorDatabase(dbPath: string): TailorDatabaseService {
         }
 
         const matchedCte = `WITH matched AS (${unionParts.join(' UNION ')})`;
-        const totalRow = db
-          .prepare(`${matchedCte} SELECT COUNT(*) AS cnt FROM matched`)
-          .get(...params) as { cnt: number };
-        totalCount = totalRow.cnt;
-
-        baseRows = db
+        const rowsWithTotal = db
           .prepare(
             `${matchedCte}
-             SELECT c.id, c.full_name, c.phone, c.address, c.created_at
+             SELECT
+              COUNT(*) OVER() AS total_count,
+              c.id, c.full_name, c.phone, c.address, c.created_at
              FROM matched m
              JOIN customers c ON c.id = m.customer_id
              ORDER BY c.id DESC
              LIMIT ? OFFSET ?`
           )
-          .all(...params, limit + 1, offset) as Customer[];
+          .all(...params, limit + 1, offset) as Array<Customer & { total_count: number }>;
+
+        totalCount = rowsWithTotal[0]?.total_count ?? 0;
+        if (rowsWithTotal.length === 0 && offset > 0) {
+          const totalRow = db
+            .prepare(`${matchedCte} SELECT COUNT(*) AS cnt FROM matched`)
+            .get(...params) as { cnt: number };
+          totalCount = totalRow.cnt;
+        }
+        baseRows = rowsWithTotal.map(({ total_count: _ignored, ...rest }) => rest);
       }
 
       const hasMore = baseRows.length > limit;
@@ -1008,13 +1360,21 @@ export function createTailorDatabase(dbPath: string): TailorDatabaseService {
       }
 
       if (cust.id) {
+        const hasAddress = cust.address !== undefined;
         const tx = db.transaction(() => {
-          db.prepare(
-            `UPDATE customers SET full_name = ?, phone = ?, phone_digits = ?, address = ? WHERE id = ?`
-          ).run(fullName, phone, phone.replace(/\D/g, ''), address, cust.id);
+          if (hasAddress) {
+            db.prepare(
+              `UPDATE customers SET full_name = ?, phone = ?, phone_digits = ?, address = ? WHERE id = ?`
+            ).run(fullName, phone, phone.replace(/\D/g, ''), address, cust.id);
+          } else {
+            db.prepare(
+              `UPDATE customers SET full_name = ?, phone = ?, phone_digits = ? WHERE id = ?`
+            ).run(fullName, phone, phone.replace(/\D/g, ''), cust.id);
+          }
           syncFtsForCustomer(cust.id!);
         });
         tx();
+        markMutated();
         return db.prepare(`SELECT * FROM customers WHERE id = ?`).get(cust.id) as Customer;
       } else {
         const res = db
@@ -1024,6 +1384,7 @@ export function createTailorDatabase(dbPath: string): TailorDatabaseService {
           .run(fullName, phone, phone.replace(/\D/g, ''), address);
         const customerId = Number(res.lastInsertRowid);
         syncCustomerSearch(customerId);
+        markMutated();
         return db.prepare(`SELECT * FROM customers WHERE id = ?`).get(customerId) as Customer;
       }
     },
@@ -1062,6 +1423,7 @@ export function createTailorDatabase(dbPath: string): TailorDatabaseService {
         }
       });
       tx();
+      markMutated();
       return this.getSettings();
     },
 
@@ -1070,6 +1432,7 @@ export function createTailorDatabase(dbPath: string): TailorDatabaseService {
       const tx = db.transaction((data: TailorBackup) => {
         db.exec(`
           DELETE FROM slip_search;
+          DELETE FROM slip_no_search;
           DELETE FROM customer_search;
           DELETE FROM phone_search;
           DELETE FROM measurements;
@@ -1106,7 +1469,11 @@ export function createTailorDatabase(dbPath: string): TailorDatabaseService {
           ) VALUES (NULLIF(?, 0), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
         );
         const insertSlipSearch = db.prepare(
-          `INSERT INTO slip_search (customer_id, order_id, slip_no, stitching_details)
+          `INSERT INTO slip_search (rowid, customer_id, order_id, slip_no, stitching_details)
+           VALUES (?, ?, ?, ?, ?)`
+        );
+        const insertSlipNoSearch = db.prepare(
+          `INSERT INTO slip_no_search (rowid, customer_id, order_id, slip_no)
            VALUES (?, ?, ?, ?)`
         );
         for (const slip of data.slips) {
@@ -1141,22 +1508,24 @@ export function createTailorDatabase(dbPath: string): TailorDatabaseService {
             measurements.updated_at
           );
           insertSlipSearch.run(
+            order.id,
             order.customer_id,
             order.id,
             order.slip_no,
             order.stitching_details
           );
+          insertSlipNoSearch.run(order.id, order.customer_id, order.id, order.slip_no);
         }
 
         const insertCustomerSearch = db.prepare(
-          `INSERT INTO customer_search (customer_id, full_name, address) VALUES (?, ?, ?)`
+          `INSERT INTO customer_search (rowid, customer_id, full_name, address) VALUES (?, ?, ?, ?)`
         );
         const insertPhoneSearch = db.prepare(
-          `INSERT INTO phone_search (customer_id, phone_digits) VALUES (?, ?)`
+          `INSERT INTO phone_search (rowid, customer_id, phone_digits) VALUES (?, ?, ?)`
         );
         for (const customer of data.customers) {
-          insertCustomerSearch.run(customer.id, customer.full_name, customer.address);
-          insertPhoneSearch.run(customer.id, customer.phone.replace(/\D/g, ''));
+          insertCustomerSearch.run(customer.id, customer.id, customer.full_name, customer.address);
+          insertPhoneSearch.run(customer.id, customer.id, customer.phone.replace(/\D/g, ''));
         }
 
         const insertSetting = db.prepare(
@@ -1168,6 +1537,7 @@ export function createTailorDatabase(dbPath: string): TailorDatabaseService {
       });
 
       tx(backup);
+      markMutated();
       return { customerCount: backup.customers.length, slipCount: backup.slips.length };
     },
 
@@ -1231,18 +1601,31 @@ export function createTailorDatabase(dbPath: string): TailorDatabaseService {
     },
 
     async backupToFile(destPath: string): Promise<void> {
-      const targetDir = path.dirname(destPath);
-      fs.mkdirSync(targetDir, { recursive: true });
-      const tmpPath = `${destPath}.tmp`;
-      try {
-        await db.backup(tmpPath);
-        fs.renameSync(tmpPath, destPath);
-      } catch (error) {
-        if (fs.existsSync(tmpPath)) {
-          fs.unlinkSync(tmpPath);
+      const task = backupQueue.then(async () => {
+        const targetDir = path.dirname(destPath);
+        fs.mkdirSync(targetDir, { recursive: true });
+        const uniqueSuffix = `${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 8)}`;
+        const tmpPath = `${destPath}.${uniqueSuffix}.tmp`;
+        try {
+          await db.backup(tmpPath);
+          await renameWithRetry(tmpPath, destPath);
+        } catch (error) {
+          try {
+            if (fs.existsSync(tmpPath)) {
+              fs.unlinkSync(tmpPath);
+            }
+          } catch {
+            // Best-effort cleanup of temp file
+          }
+          throw error;
         }
-        throw error;
-      }
+      });
+      backupQueue = task.catch(() => undefined);
+      return task;
+    },
+
+    getMutationCount(): number {
+      return mutationCount;
     },
 
     close(): void {

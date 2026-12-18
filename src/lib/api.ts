@@ -13,6 +13,7 @@ export interface BackupStatus {
   primaryDir: string;
   secondaryDir: string | null;
   lastBackupAt: string | null;
+  lastPrimaryError: string | null;
   lastSecondaryBackupAt: string | null;
   lastSecondaryError: string | null;
 }

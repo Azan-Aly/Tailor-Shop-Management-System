@@ -48,10 +48,12 @@ export default function App() {
   const [ordersHaveMore, setOrdersHaveMore] = useState(false);
   const [ordersTotalCount, setOrdersTotalCount] = useState(0);
   const [ordersPage, setOrdersPage] = useState(0);
+  const [ordersRefreshTick, setOrdersRefreshTick] = useState(0);
 
   const [searchQuery, setSearchQuery] = useState('');
 
   const [activeSlip, setActiveSlip] = useState<SlipRecord | null>(null);
+  const [autoPrintRequestId, setAutoPrintRequestId] = useState(0);
   const [prefillCustomer, setPrefillCustomer] = useState<{
     customer: Customer;
     measurements: MeasurementFields | null;
@@ -118,12 +120,12 @@ export default function App() {
   useEffect(() => {
     const timer = setTimeout(() => {
       fetchOrders();
-    }, searchQuery.trim() ? 40 : 0);
+    }, searchQuery.trim() ? 120 : 0);
     return () => {
       clearTimeout(timer);
       ordersRequestId.current += 1;
     };
-  }, [fetchOrders, searchQuery]);
+  }, [fetchOrders, searchQuery, ordersRefreshTick]);
 
   const handleOpenSlip = useCallback(async (orderId: number, autoPrint = false) => {
     try {
@@ -133,16 +135,7 @@ export default function App() {
       setPrefillCustomer(null);
       setView('edit-slip');
       if (autoPrint) {
-        setTimeout(() => {
-          tailorApi
-            .printSlip({
-              slipNo: slip.order.slip_no,
-              customerName: slip.customer.full_name,
-            })
-            .catch((error: unknown) => {
-              toast.error(error instanceof Error ? error.message : 'Unable to print the slip.');
-            });
-        }, 150);
+        setAutoPrintRequestId((id) => id + 1);
       }
     } catch (error) {
       toast.error(error instanceof Error ? error.message : 'Unable to open the slip.');
@@ -184,6 +177,7 @@ export default function App() {
       setPrefillCustomer(null);
       setSearchQuery('');
       setOrdersPage(0);
+      setOrdersRefreshTick((tick) => tick + 1);
       if (view === 'edit-slip') {
         setActiveSlip(saved);
       } else {
@@ -197,6 +191,7 @@ export default function App() {
     setActiveSlip(null);
     setSearchQuery('');
     setOrdersPage(0);
+    setOrdersRefreshTick((tick) => tick + 1);
     setView('register');
   }, []);
 
@@ -530,6 +525,7 @@ export default function App() {
             <SlipWorkspace
               mode="edit"
               initialSlip={activeSlip}
+              autoPrintRequestId={autoPrintRequestId}
               settings={settings}
               onSaved={handleSlipSaved}
               onDeleted={handleSlipDeleted}

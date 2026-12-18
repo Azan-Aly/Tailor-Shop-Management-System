@@ -75,8 +75,12 @@ export function ShopSettingsModal({ settings, onClose, onSave }: ShopSettingsMod
       setBackingUp(true);
       const status = await tailorApi.runBackupNow();
       setBackupStatus(status);
-      if (status.lastSecondaryError) {
-        toast.warning(`Local backup saved, but D: folder failed: ${status.lastSecondaryError}`);
+      if (status.lastPrimaryError && status.lastSecondaryError) {
+        toast.error(`Backup failed: ${status.lastPrimaryError}`);
+      } else if (status.lastPrimaryError) {
+        toast.warning(`Drive backup saved, but local backup failed: ${status.lastPrimaryError}`);
+      } else if (status.lastSecondaryError) {
+        toast.warning(`Local backup saved, but drive folder failed: ${status.lastSecondaryError}`);
       } else {
         toast.success('Database backup completed.');
       }
@@ -291,15 +295,30 @@ export function ShopSettingsModal({ settings, onClose, onSave }: ShopSettingsMod
               </div>
             </div>
 
-            <div className="text-[11px] text-slate-600 space-y-0.5">
-              <div className="truncate" title={backupStatus?.secondaryDir ?? undefined}>
-                <span className="font-medium text-slate-700">Drive Folder:</span>{' '}
-                {backupStatus?.secondaryDir || 'Not set (click Choose Folder, e.g. D:\\ChiefTailorsBackups)'}
+            <div className="text-[11px] text-slate-600 space-y-1">
+              <div className="truncate" title={backupStatus?.primaryDir ?? undefined}>
+                <span className="font-medium text-slate-700">Local Folder:</span>{' '}
+                {backupStatus?.primaryDir || 'Loading...'}
               </div>
               {backupStatus?.lastBackupAt && (
                 <div>
-                  <span className="font-medium text-slate-700">Last Backup:</span>{' '}
+                  <span className="font-medium text-slate-700">Last Local Backup:</span>{' '}
                   {new Date(backupStatus.lastBackupAt).toLocaleString()}
+                </div>
+              )}
+              {backupStatus?.lastPrimaryError && (
+                <div className="text-red-600 font-medium">
+                  Local backup error: {backupStatus.lastPrimaryError}
+                </div>
+              )}
+              <div className="truncate pt-0.5" title={backupStatus?.secondaryDir ?? undefined}>
+                <span className="font-medium text-slate-700">Secondary Drive Folder:</span>{' '}
+                {backupStatus?.secondaryDir || 'Not set (click Choose Folder, e.g. D:\\ChiefTailorsBackups)'}
+              </div>
+              {backupStatus?.secondaryDir && backupStatus?.lastSecondaryBackupAt && (
+                <div>
+                  <span className="font-medium text-slate-700">Last Drive Backup:</span>{' '}
+                  {new Date(backupStatus.lastSecondaryBackupAt).toLocaleString()}
                 </div>
               )}
               {backupStatus?.lastSecondaryError && (

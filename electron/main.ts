@@ -1,10 +1,13 @@
 import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron';
 import Database from 'better-sqlite3';
+import { execFile } from 'child_process';
 import fs from 'fs';
 import path from 'path';
 import {
   createTailorDatabase,
   parseTailorBackup,
+  restoreDatabaseFileAtomically,
+  validateTailorDatabaseFile,
   type TailorDatabaseService,
 } from '../src/shared/database';
 import type {
@@ -18,13 +21,19 @@ import type {
 let mainWindow: BrowserWindow | null = null;
 let dbService: TailorDatabaseService | null = null;
 let autoBackupTimer: ReturnType<typeof setInterval> | null = null;
+let activeBackupPromise: Promise<BackupStatus> | null = null;
+let lastPrimaryMutationCount = -1;
+let lastSecondaryMutationCount = -1;
+let isQuitting = false;
 
 const DAILY_BACKUP_RETENTION = 14;
-const AUTO_BACKUP_INTERVAL_MS = 6 * 60 * 60 * 1000;
+const PRE_RESTORE_BACKUP_RETENTION = 10;
+const AUTO_BACKUP_INTERVAL_MS = 2 * 60 * 60 * 1000;
 
 interface BackupConfig {
   secondaryBackupDir: string | null;
   lastBackupAt: string | null;
+  lastPrimaryError: string | null;
   lastSecondaryBackupAt: string | null;
   lastSecondaryError: string | null;
 }
@@ -33,6 +42,7 @@ export interface BackupStatus {
   primaryDir: string;
   secondaryDir: string | null;
   lastBackupAt: string | null;
+  lastPrimaryError: string | null;
   lastSecondaryBackupAt: string | null;
   lastSecondaryError: string | null;
 }
@@ -56,13 +66,16 @@ function loadBackupConfig(): BackupConfig {
   const configPath = getBackupConfigPath();
   if (fs.existsSync(configPath)) {
     try {
-      const parsed = JSON.parse(fs.readFileSync(configPath, 'utf-8')) as Partial<BackupConfig>;
+      const raw = fs.readFileSync(configPath, 'utf-8').replace(/^\uFEFF/, '');
+      const parsed = JSON.parse(raw) as Partial<BackupConfig>;
       return {
         secondaryBackupDir:
           typeof parsed.secondaryBackupDir === 'string' && parsed.secondaryBackupDir.trim()
             ? parsed.secondaryBackupDir
             : null,
         lastBackupAt: typeof parsed.lastBackupAt === 'string' ? parsed.lastBackupAt : null,
+        lastPrimaryError:
+          typeof parsed.lastPrimaryError === 'string' ? parsed.lastPrimaryError : null,
         lastSecondaryBackupAt:
           typeof parsed.lastSecondaryBackupAt === 'string' ? parsed.lastSecondaryBackupAt : null,
         lastSecondaryError:
@@ -76,6 +89,7 @@ function loadBackupConfig(): BackupConfig {
   const initial: BackupConfig = {
     secondaryBackupDir: getDefaultSecondaryBackupDir(),
     lastBackupAt: null,
+    lastPrimaryError: null,
     lastSecondaryBackupAt: null,
     lastSecondaryError: null,
   };
@@ -115,31 +129,47 @@ function pruneOldDailyBackups(directory: string, keepCount = DAILY_BACKUP_RETENT
   }
 }
 
-async function runDailyBackup(force = false): Promise<BackupStatus> {
+async function executeDailyBackup(force = false): Promise<BackupStatus> {
   const config = loadBackupConfig();
   const primaryDir = getPrimaryBackupDir();
   const fileName = `chief_tailors_${getLocalDateStamp()}.db`;
   const primaryFile = path.join(primaryDir, fileName);
+  const db = getDb();
+  const currentMutations = db.getMutationCount();
 
-  if (force || !fs.existsSync(primaryFile)) {
-    await getDb().backupToFile(primaryFile);
-    pruneOldDailyBackups(primaryDir);
-    config.lastBackupAt = new Date().toISOString();
+  const needsPrimary =
+    force || !fs.existsSync(primaryFile) || currentMutations > lastPrimaryMutationCount;
+  if (needsPrimary) {
+    try {
+      await db.backupToFile(primaryFile);
+      pruneOldDailyBackups(primaryDir);
+      config.lastBackupAt = new Date().toISOString();
+      config.lastPrimaryError = null;
+      lastPrimaryMutationCount = currentMutations;
+    } catch (error) {
+      config.lastPrimaryError =
+        error instanceof Error ? error.message : 'Unable to write local backup.';
+    }
   }
 
   if (config.secondaryBackupDir) {
     const secondaryFile = path.join(config.secondaryBackupDir, fileName);
-    if (force || !fs.existsSync(secondaryFile)) {
+    const needsSecondary =
+      force || !fs.existsSync(secondaryFile) || currentMutations > lastSecondaryMutationCount;
+    if (needsSecondary) {
       try {
-        await getDb().backupToFile(secondaryFile);
+        await db.backupToFile(secondaryFile);
         pruneOldDailyBackups(config.secondaryBackupDir);
         config.lastSecondaryBackupAt = new Date().toISOString();
         config.lastSecondaryError = null;
+        lastSecondaryMutationCount = currentMutations;
       } catch (error) {
         config.lastSecondaryError =
           error instanceof Error ? error.message : 'Unable to write to secondary backup folder.';
       }
     }
+  } else {
+    lastSecondaryMutationCount = currentMutations;
   }
 
   saveBackupConfig(config);
@@ -147,9 +177,30 @@ async function runDailyBackup(force = false): Promise<BackupStatus> {
     primaryDir,
     secondaryDir: config.secondaryBackupDir,
     lastBackupAt: config.lastBackupAt,
+    lastPrimaryError: config.lastPrimaryError,
     lastSecondaryBackupAt: config.lastSecondaryBackupAt,
     lastSecondaryError: config.lastSecondaryError,
   };
+}
+
+async function runDailyBackup(force = false): Promise<BackupStatus> {
+  if (activeBackupPromise) {
+    const previous = activeBackupPromise;
+    await previous.catch(() => undefined);
+    if (!force) {
+      return getBackupStatus();
+    }
+  }
+
+  const run = executeDailyBackup(force);
+  activeBackupPromise = run;
+  try {
+    return await run;
+  } finally {
+    if (activeBackupPromise === run) {
+      activeBackupPromise = null;
+    }
+  }
 }
 
 function getBackupStatus(): BackupStatus {
@@ -158,6 +209,7 @@ function getBackupStatus(): BackupStatus {
     primaryDir: getPrimaryBackupDir(),
     secondaryDir: config.secondaryBackupDir,
     lastBackupAt: config.lastBackupAt,
+    lastPrimaryError: config.lastPrimaryError,
     lastSecondaryBackupAt: config.lastSecondaryBackupAt,
     lastSecondaryError: config.lastSecondaryError,
   };
@@ -171,23 +223,48 @@ function getDb(): TailorDatabaseService {
   return dbService;
 }
 
-function savePreRestoreBackup(): string {
-  const directory = path.join(app.getPath('userData'), 'backups');
+function prunePreRestoreBackups(directory: string, keepCount = PRE_RESTORE_BACKUP_RETENTION): void {
+  if (!fs.existsSync(directory)) return;
+  const pattern = /^chief_tailors_before_restore_.+\.(?:db|json)$/;
+  const files = fs
+    .readdirSync(directory)
+    .filter((name) => pattern.test(name))
+    .sort()
+    .reverse();
+
+  for (const oldFile of files.slice(keepCount)) {
+    try {
+      fs.unlinkSync(path.join(directory, oldFile));
+    } catch {
+      // Best-effort cleanup
+    }
+  }
+}
+
+async function savePreRestoreBackup(): Promise<string> {
+  const directory = getPrimaryBackupDir();
   fs.mkdirSync(directory, { recursive: true });
 
   const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
   const baseName = `chief_tailors_before_restore_${timestamp}`;
-  let filePath = path.join(directory, `${baseName}.json`);
+  let filePath = path.join(directory, `${baseName}.db`);
   let suffix = 2;
   while (fs.existsSync(filePath)) {
-    filePath = path.join(directory, `${baseName}_${suffix}.json`);
+    filePath = path.join(directory, `${baseName}_${suffix}.db`);
     suffix += 1;
   }
 
-  fs.writeFileSync(filePath, JSON.stringify(getDb().exportAllData(), null, 2), {
-    encoding: 'utf-8',
-    flag: 'wx',
-  });
+  try {
+    await getDb().backupToFile(filePath);
+  } catch {
+    // Fallback raw copy if the active DB is damaged and cannot be opened/backed up via SQLite API
+    const liveDbPath = path.join(app.getPath('userData'), 'cheef_tailors.db');
+    if (fs.existsSync(liveDbPath)) {
+      fs.copyFileSync(liveDbPath, filePath);
+    }
+  }
+
+  prunePreRestoreBackups(directory);
   return filePath;
 }
 
@@ -320,17 +397,25 @@ function registerIpcHandlers(): void {
   });
 
   ipcMain.handle('tailor:exportBackup', async () => {
-    const data = getDb().exportAllData();
     if (!mainWindow) return { saved: false };
+    const stamp = getLocalDateStamp();
     const result = await dialog.showSaveDialog(mainWindow, {
       title: 'Export Chief Tailors Register Backup',
-      defaultPath: `chief_tailors_backup_${new Date().toISOString().slice(0, 10)}.json`,
-      filters: [{ name: 'JSON Register Backup', extensions: ['json'] }],
+      defaultPath: `chief_tailors_backup_${stamp}.db`,
+      filters: [
+        { name: 'SQLite Database Backup (Recommended)', extensions: ['db'] },
+        { name: 'JSON Register Backup', extensions: ['json'] },
+      ],
     });
     if (result.canceled || !result.filePath) {
       return { saved: false };
     }
-    fs.writeFileSync(result.filePath, JSON.stringify(data, null, 2), 'utf-8');
+    if (result.filePath.toLowerCase().endsWith('.json')) {
+      const data = getDb().exportAllData();
+      fs.writeFileSync(result.filePath, JSON.stringify(data, null, 2), 'utf-8');
+    } else {
+      await getDb().backupToFile(result.filePath);
+    }
     return { saved: true, filePath: result.filePath };
   });
   ipcMain.handle('tailor:restoreBackup', async () => {
@@ -349,24 +434,12 @@ function registerIpcHandlers(): void {
 
     const chosenPath = selection.filePaths[0];
     if (chosenPath.toLowerCase().endsWith('.db')) {
-      const candidateDb = new Database(chosenPath, { readonly: true, fileMustExist: true });
-      let customerCount = 0;
-      let slipCount = 0;
-      try {
-        const integrity = candidateDb.pragma('integrity_check', { simple: true });
-        if (integrity !== 'ok') {
-          throw new Error('The selected database backup failed integrity verification.');
-        }
-        const counts = candidateDb
-          .prepare(
-            'SELECT (SELECT COUNT(*) FROM customers) AS customers, (SELECT COUNT(*) FROM orders) AS slips'
-          )
-          .get() as { customers: number; slips: number };
-        customerCount = counts.customers;
-        slipCount = counts.slips;
-      } finally {
-        candidateDb.close();
+      const dbPath = path.join(app.getPath('userData'), 'cheef_tailors.db');
+      if (path.resolve(chosenPath).toLowerCase() === path.resolve(dbPath).toLowerCase()) {
+        throw new Error('Cannot restore the active live database file onto itself.');
       }
+
+      const { customerCount, slipCount } = validateTailorDatabaseFile(chosenPath);
 
       const confirmation = await dialog.showMessageBox(mainWindow, {
         type: 'warning',
@@ -380,30 +453,27 @@ function registerIpcHandlers(): void {
       });
       if (confirmation.response !== 1) return { restored: false };
 
-      const safetyBackupPath = savePreRestoreBackup();
-      const dbPath = path.join(app.getPath('userData'), 'cheef_tailors.db');
+      if (activeBackupPromise) {
+        await activeBackupPromise.catch(() => undefined);
+      }
+
+      const safetyBackupPath = await savePreRestoreBackup();
       dbService?.close();
       dbService = null;
 
-      for (const suffix of ['-wal', '-shm']) {
-        if (fs.existsSync(`${dbPath}${suffix}`)) {
-          fs.unlinkSync(`${dbPath}${suffix}`);
-        }
-      }
-
-      const sourceDb = new Database(chosenPath, { readonly: true, fileMustExist: true });
       try {
-        await sourceDb.backup(dbPath);
+        await restoreDatabaseFileAtomically(chosenPath, dbPath);
       } finally {
-        sourceDb.close();
+        getDb();
       }
-      getDb();
+      lastPrimaryMutationCount = -1;
+      lastSecondaryMutationCount = -1;
       return { restored: true, customerCount, slipCount, safetyBackupPath };
     }
 
     let value: unknown;
     try {
-      value = JSON.parse(fs.readFileSync(chosenPath, 'utf-8'));
+      value = JSON.parse(fs.readFileSync(chosenPath, 'utf-8').replace(/^\uFEFF/, ''));
     } catch (error) {
       if (error instanceof SyntaxError) {
         throw new Error('The selected file is not valid JSON.');
@@ -422,7 +492,11 @@ function registerIpcHandlers(): void {
     });
     if (confirmation.response !== 1) return { restored: false };
 
-    const safetyBackupPath = savePreRestoreBackup();
+    if (activeBackupPromise) {
+      await activeBackupPromise.catch(() => undefined);
+    }
+
+    const safetyBackupPath = await savePreRestoreBackup();
     const result = getDb().restoreAllData(backup);
     return { restored: true, ...result, safetyBackupPath };
   });
@@ -471,17 +545,52 @@ function registerIpcHandlers(): void {
     }
   );
 
+  function getWindowsDefaultPrinterName(): Promise<string | null> {
+    if (process.platform !== 'win32') return Promise.resolve(null);
+    return new Promise((resolve) => {
+      execFile(
+        'reg',
+        ['query', 'HKCU\\Software\\Microsoft\\Windows NT\\CurrentVersion\\Windows', '/v', 'Device'],
+        { timeout: 1000, windowsHide: true },
+        (error, stdout) => {
+          if (error || !stdout) {
+            resolve(null);
+            return;
+          }
+          const match = /Device\s+REG_SZ\s+([^\r\n]+)/i.exec(stdout);
+          const printerName = match?.[1]?.split(',')[0]?.trim();
+          resolve(printerName || null);
+        }
+      );
+    });
+  }
+
   ipcMain.handle(
     'tailor:printSlip',
     async (_e, meta?: { slipNo?: string; customerName?: string }) => {
       if (!mainWindow) return { ok: false, error: 'Window unavailable.' };
       const printers = await mainWindow.webContents.getPrintersAsync();
-      const physicalPrinter = printers.find(
-        (p) => !/pdf|xps|onenote|fax/i.test(`${p.name} ${p.displayName}`)
-      );
+      const isVirtualPrinter = (p: { name: string; displayName: string }) =>
+        /pdf|xps|onenote|fax/i.test(`${p.name} ${p.displayName}`);
+      const physicalPrinters = printers.filter((p) => !isVirtualPrinter(p));
 
-      if (!physicalPrinter) {
+      if (physicalPrinters.length === 0) {
         return saveSlipAsPdf(meta);
+      }
+
+      let targetPrinter = physicalPrinters[0];
+      if (physicalPrinters.length > 1) {
+        const defaultName = await getWindowsDefaultPrinterName();
+        if (defaultName) {
+          const matchedDefault = physicalPrinters.find(
+            (p) =>
+              p.name.toLowerCase() === defaultName.toLowerCase() ||
+              p.displayName.toLowerCase() === defaultName.toLowerCase()
+          );
+          if (matchedDefault) {
+            targetPrinter = matchedDefault;
+          }
+        }
       }
 
       return new Promise((resolve) => {
@@ -490,7 +599,8 @@ function registerIpcHandlers(): void {
             silent: true,
             printBackground: true,
             pageSize: 'A5',
-            deviceName: physicalPrinter.name,
+            margins: { marginType: 'none' },
+            deviceName: targetPrinter.name,
           },
           (success, failureReason) => {
             resolve({ ok: success, error: failureReason });
@@ -507,7 +617,7 @@ app.whenReady().then(async () => {
   registerIpcHandlers();
   createWindow();
 
-  // Run initial daily backup in the background and check every 6 hours
+  // Run initial daily backup in the background and refresh every 2 hours when data changes
   void runDailyBackup(false).catch(() => undefined);
   autoBackupTimer = setInterval(() => {
     void runDailyBackup(false).catch(() => undefined);
@@ -522,13 +632,42 @@ app.whenReady().then(async () => {
   app.quit();
 });
 
+app.on('before-quit', (event) => {
+  if (isQuitting) return;
+  isQuitting = true;
+
+  if (autoBackupTimer) {
+    clearInterval(autoBackupTimer);
+    autoBackupTimer = null;
+  }
+
+  if (!dbService) return;
+
+  const needsQuitBackup =
+    dbService.getMutationCount() > lastPrimaryMutationCount ||
+    dbService.getMutationCount() > lastSecondaryMutationCount;
+
+  if (needsQuitBackup) {
+    event.preventDefault();
+    const timeout = new Promise<void>((resolve) => setTimeout(resolve, 5000));
+    void Promise.race([runDailyBackup(false).catch(() => undefined), timeout]).finally(() => {
+      dbService?.close();
+      dbService = null;
+      app.quit();
+    });
+    return;
+  }
+
+  dbService.close();
+  dbService = null;
+});
+
 app.on('window-all-closed', () => {
   if (autoBackupTimer) {
     clearInterval(autoBackupTimer);
     autoBackupTimer = null;
   }
   if (process.platform !== 'darwin') {
-    dbService?.close();
     app.quit();
   }
 });

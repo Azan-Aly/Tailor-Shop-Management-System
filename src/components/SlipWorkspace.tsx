@@ -73,18 +73,19 @@ function formatPKR(value: number): string {
 function isValidMeasurementValue(value: string): boolean {
   const trimmed = value.trim();
   if (!trimmed) return true;
-  return /^\d+(\.\d+)?$/.test(trimmed);
+  return /^\d+(\.\d+)?(\s+\d+\/\d+)?[¼½¾]?$/.test(trimmed);
 }
 
 function isValidPhoneDigits(value: string): boolean {
   const trimmed = value.trim();
   if (!trimmed) return false;
-  return /^\d+$/.test(trimmed);
+  return /^[\d\s+-]+$/.test(trimmed) && /\d/.test(trimmed);
 }
 
 interface SlipWorkspaceProps {
   mode: 'create' | 'edit';
   initialSlip: SlipRecord | null;
+  autoPrintRequestId?: number;
   prefillCustomer?: { customer: Customer; measurements: MeasurementFields | null } | null;
   settings: ShopSettings;
   onSaved: (saved: SlipRecord) => void;
@@ -95,6 +96,7 @@ interface SlipWorkspaceProps {
 export function SlipWorkspace({
   mode,
   initialSlip,
+  autoPrintRequestId = 0,
   prefillCustomer,
   settings,
   onSaved,
@@ -125,6 +127,7 @@ export function SlipWorkspace({
   const phoneInputRef = useRef<HTMLInputElement>(null);
   const detailsRef = useRef<HTMLTextAreaElement>(null);
   const measurementInputRefs = useRef<Array<HTMLInputElement | null>>([]);
+  const handledAutoPrintRef = useRef(0);
 
   useEffect(() => {
     setPhoneDuplicate(null);
@@ -216,6 +219,48 @@ export function SlipWorkspace({
       active = false;
     };
   }, [mode, initialSlip, prefillCustomer]);
+
+  // Trigger Order Register -> Print only after SlipWorkspace has hydrated initialSlip into the DOM
+  useEffect(() => {
+    if (
+      mode !== 'edit' ||
+      !initialSlip ||
+      autoPrintRequestId === 0 ||
+      autoPrintRequestId === handledAutoPrintRef.current
+    ) {
+      return;
+    }
+    if (slipNo !== initialSlip.order.slip_no || fullName !== initialSlip.customer.full_name) {
+      return;
+    }
+
+    handledAutoPrintRef.current = autoPrintRequestId;
+    let cancelled = false;
+    const rafId = requestAnimationFrame(() => {
+      requestAnimationFrame(() => {
+        if (cancelled) return;
+        void tailorApi
+          .printSlip({
+            slipNo: initialSlip.order.slip_no,
+            customerName: initialSlip.customer.full_name,
+          })
+          .then((res) => {
+            if (res.pdfPath) {
+              const fileName = res.pdfPath.split(/[\\/]/).pop() ?? 'PDF';
+              toast.success(`No printer connected — saved ${fileName}`);
+            }
+          })
+          .catch((error: unknown) => {
+            toast.error(error instanceof Error ? error.message : 'Unable to print the slip.');
+          });
+      });
+    });
+
+    return () => {
+      cancelled = true;
+      cancelAnimationFrame(rafId);
+    };
+  }, [mode, initialSlip, autoPrintRequestId, slipNo, fullName]);
 
   // Customer auto-suggest when typing name or phone on new slips
   useEffect(() => {
@@ -375,7 +420,7 @@ export function SlipWorkspace({
     }
 
     if (!isValidPhoneDigits(phone)) {
-      toast.error('Please enter the phone number using digits only (like 03001234567).');
+      toast.error('Please enter a valid phone number (like 0300-1234567 or 03001234567).');
       phoneInputRef.current?.focus();
       return null;
     }
@@ -391,7 +436,7 @@ export function SlipWorkspace({
       return null;
     }
 
-    const cleanPhone = phone.trim();
+    const cleanPhone = phone.replace(/\D/g, '');
 
     setSaving(true);
     try {
@@ -404,7 +449,6 @@ export function SlipWorkspace({
             id: initialSlip.customer.id,
             full_name: fullName.trim(),
             phone: cleanPhone,
-            address: '',
           },
           order: {
             order_date: orderDate,
@@ -422,7 +466,6 @@ export function SlipWorkspace({
           customer: {
             full_name: fullName.trim(),
             phone: cleanPhone,
-            address: '',
           },
           order: {
             order_date: orderDate,
@@ -435,19 +478,32 @@ export function SlipWorkspace({
         });
       }
 
+      let savedPdfName: string | null = null;
       if (andPrint) {
-        await new Promise((resolve) => setTimeout(resolve, 60));
-        await tailorApi.printSlip({
+        if (slipNo.trim() !== result.order.slip_no) {
+          setSlipNo(result.order.slip_no);
+        }
+        await new Promise((resolve) =>
+          requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(resolve, 40)))
+        );
+        const printRes = await tailorApi.printSlip({
           slipNo: result.order.slip_no,
           customerName: result.customer.full_name,
         });
+        if (printRes.pdfPath) {
+          savedPdfName = printRes.pdfPath.split(/[\\/]/).pop() ?? 'PDF';
+        }
       }
 
-      toast.success(
-        mode === 'create'
-          ? `Slip #${result.order.slip_no} saved — Ready for next slip`
-          : `Slip #${result.order.slip_no} saved`
-      );
+      if (savedPdfName) {
+        toast.success(`Slip #${result.order.slip_no} saved — No printer found, saved ${savedPdfName}`);
+      } else {
+        toast.success(
+          mode === 'create'
+            ? `Slip #${result.order.slip_no} saved — Ready for next slip`
+            : `Slip #${result.order.slip_no} saved`
+        );
+      }
       onSaved(result);
 
       if (mode === 'create') {
@@ -514,7 +570,12 @@ export function SlipWorkspace({
     function onKeyDown(e: globalThis.KeyboardEvent) {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
         e.preventDefault();
-        handleSave(false);
+        void handleSave(false);
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'p') {
+        e.preventDefault();
+        void handleSave(true);
       }
     }
     window.addEventListener('keydown', onKeyDown);
@@ -781,7 +842,7 @@ export function SlipWorkspace({
                   htmlFor="form-cust-phone"
                   className="flex items-center justify-between text-xs font-semibold text-slate-700 mb-1"
                 >
-                  <span>Phone (digits only) *</span>
+                  <span>Phone *</span>
                   <span className="font-urdu text-[11px] text-slate-500">فون نمبر</span>
                 </label>
                 <input

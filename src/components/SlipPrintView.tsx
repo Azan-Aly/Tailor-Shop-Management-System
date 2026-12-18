@@ -109,19 +109,19 @@ export function PhysicalSlipSheet({
         <div className="col-span-4 text-[#28316D]">
           <div className="grid grid-cols-2 gap-1 text-center" dir="rtl">
             <div>
-              <div className="font-urdu text-[10px] leading-[1.25]">پروپرائیٹر:</div>
-              <div className="font-urdu text-[12.5px] font-bold leading-[1.35]">
+              <div className="font-urdu text-[10px] leading-[1.3]">پروپرائیٹر:</div>
+              <div className="font-urdu text-[12px] font-bold leading-[1.55]">
                 {settings.proprietor_name}
               </div>
             </div>
             <div>
-              <div className="font-urdu text-[10px] leading-[1.25]">چیف ایگزیکٹو:</div>
-              <div className="font-urdu text-[12.5px] font-bold leading-[1.35]">
+              <div className="font-urdu text-[10px] leading-[1.3]">چیف ایگزیکٹو:</div>
+              <div className="font-urdu text-[12px] font-bold leading-[1.55]">
                 {settings.executive_name}
               </div>
             </div>
           </div>
-          <div className="mt-0.5 text-center font-mono text-[12px] font-bold leading-[1.2] tabular-nums tracking-tight">
+          <div className="mt-2 text-center font-mono text-[11.5px] font-bold leading-[1.25] tabular-nums tracking-tight">
             <div>{settings.phone_primary}</div>
             {settings.phone_secondary && <div>{settings.phone_secondary}</div>}
           </div>
@@ -162,7 +162,7 @@ export function PhysicalSlipSheet({
       </div>
 
       {/* Metadata Lines (Right-to-Left: نمبر | تاریخ | تاریخ واپسی, then نام گاہک / پتہ) */}
-      <div className="space-y-1.5 mb-2.5 text-sm shrink-0" dir="rtl">
+      <div className="space-y-3 mb-2.5 text-sm shrink-0" dir="rtl">
         <div className="grid grid-cols-12 gap-4 items-end">
           {/* نمبر */}
           <div className="col-span-4 flex items-end gap-2">

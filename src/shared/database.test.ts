@@ -4,7 +4,12 @@ import { afterEach, test } from 'node:test';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { createTailorDatabase, type TailorDatabaseService } from './database';
+import {
+  createTailorDatabase,
+  restoreDatabaseFileAtomically,
+  validateTailorDatabaseFile,
+  type TailorDatabaseService,
+} from './database';
 import { EMPTY_MEASUREMENTS } from '../types/tailor';
 
 let database: TailorDatabaseService | undefined;
@@ -334,9 +339,231 @@ test('handles 10,000 customers and 25,000 slips within strict latency budgets', 
     assert.equal(exported.customers.length, 10000);
     assert.equal(exported.slips.length, 25000);
     assert.ok(exportMs < 1500, `exportAllData(25k) took ${exportMs.toFixed(1)}ms`);
+
+    const t5 = performance.now();
+    const created = database.createSlip({
+      slip_no: '999001',
+      customer: { full_name: 'Fast Write Check', phone: '0300-8887766', address: 'Saddar' },
+      order: { order_date: '2026-12-18', total_amount: 3000, advance_paid: 500 },
+      measurements: EMPTY_MEASUREMENTS,
+    });
+    const createMs = performance.now() - t5;
+    assert.ok(createMs < 25, `createSlip(25k) took ${createMs.toFixed(1)}ms`);
+
+    const t6 = performance.now();
+    database.updateSlip({
+      order_id: created.order.id,
+      slip_no: '999001',
+      customer: {
+        id: created.customer.id,
+        full_name: 'Fast Write Updated',
+        phone: '0300-8887766',
+        address: 'Saddar',
+      },
+      order: { order_date: '2026-12-18', total_amount: 3200, advance_paid: 1000 },
+      measurements: EMPTY_MEASUREMENTS,
+    });
+    const updateMs = performance.now() - t6;
+    assert.ok(updateMs < 25, `updateSlip(25k) took ${updateMs.toFixed(1)}ms`);
+    assert.equal(database.searchSlips('Fast Write Updated').totalCount, 1);
+
+    const t7 = performance.now();
+    database.deleteCustomer(created.customer.id);
+    const deleteMs = performance.now() - t7;
+    assert.ok(deleteMs < 25, `deleteCustomer(25k) took ${deleteMs.toFixed(1)}ms`);
+    assert.equal(database.searchSlips('Fast Write Updated').totalCount, 0);
   } finally {
     database?.close();
     database = undefined;
     fs.rmSync(directory, { recursive: true, force: true });
   }
+});
+
+test('serializes concurrent backupToFile calls and tracks mutations cleanly', async () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'cheef-tailors-backup-lock-'));
+  const dbPath = path.join(directory, 'live.db');
+  const backupPath = path.join(directory, 'daily.db');
+
+  try {
+    const db = createTailorDatabase(dbPath);
+    database = db;
+    assert.equal(db.getMutationCount(), 0);
+
+    const slip = db.createSlip({
+      slip_no: '9001',
+      customer: { full_name: 'Concurrent Test', phone: '0300-7778899' },
+      order: { order_date: '2026-12-18', total_amount: 3000, advance_paid: 500 },
+      measurements: { ...EMPTY_MEASUREMENTS, lambai: '42' },
+    });
+    assert.equal(db.getMutationCount(), 1);
+
+    // Reads must not bump mutation count
+    assert.equal(db.listOrders().totalCount, 1);
+    assert.equal(db.getMutationCount(), 1);
+
+    // Fire 8 concurrent backups to the exact same destination path
+    await Promise.all(Array.from({ length: 8 }, () => db.backupToFile(backupPath)));
+
+    const verify = new Database(backupPath, { readonly: true });
+    try {
+      assert.equal(verify.pragma('integrity_check', { simple: true }), 'ok');
+      const saved = verify.prepare(`SELECT slip_no FROM orders WHERE id = ?`).get(slip.order.id) as
+        | { slip_no: string }
+        | undefined;
+      assert.equal(saved?.slip_no, '9001');
+    } finally {
+      verify.close();
+    }
+
+    // No leftover .tmp files in directory
+    const leftovers = fs.readdirSync(directory).filter((name) => name.endsWith('.tmp'));
+    assert.deepEqual(leftovers, []);
+
+    db.updateSettings({ ...db.getSettings(), shop_name_en: 'CHIEF TAILORS UPDATED' });
+    assert.equal(db.getMutationCount(), 2);
+  } finally {
+    database?.close();
+    database = undefined;
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('validates SQLite backups strictly and restores atomically', async () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'cheef-tailors-restore-db-'));
+  const livePath = path.join(directory, 'live.db');
+  const backupPath = path.join(directory, 'valid-backup.db');
+  const corruptPath = path.join(directory, 'corrupt.db');
+  const foreignPath = path.join(directory, 'foreign.db');
+  const partialPath = path.join(directory, 'partial.db');
+
+  try {
+    // Prepare invalid files
+    fs.writeFileSync(corruptPath, 'definitely not a sqlite database');
+    const foreign = new Database(foreignPath);
+    foreign.exec('CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT)');
+    foreign.close();
+    const partial = new Database(partialPath);
+    partial.exec('CREATE TABLE customers (id INTEGER); CREATE TABLE orders (id INTEGER);');
+    partial.close();
+
+    assert.throws(
+      () => validateTailorDatabaseFile(corruptPath),
+      /not a valid Chief Tailors database backup/
+    );
+    assert.throws(
+      () => validateTailorDatabaseFile(foreignPath),
+      /missing table "customers"/
+    );
+    assert.throws(
+      () => validateTailorDatabaseFile(partialPath),
+      /missing column "customers\.full_name"/
+    );
+
+    // Create valid backup with 1 customer + 1 slip
+    const source = createTailorDatabase(livePath);
+    source.createSlip({
+      slip_no: '9101',
+      customer: { full_name: 'Backup Owner', phone: '0300-2223344', address: 'Saddar' },
+      order: { order_date: '2026-12-10', total_amount: 4000, advance_paid: 1500 },
+      measurements: { ...EMPTY_MEASUREMENTS, lambai: '43' },
+    });
+    await source.backupToFile(backupPath);
+
+    // Mutate live DB to a different state
+    source.createSlip({
+      slip_no: '9102',
+      customer: { full_name: 'Later Entry', phone: '0300-5556677' },
+      order: { order_date: '2026-12-18', total_amount: 2000, advance_paid: 0 },
+      measurements: EMPTY_MEASUREMENTS,
+    });
+    source.close();
+
+    // Must refuse restoring live DB onto itself
+    await assert.rejects(
+      () => restoreDatabaseFileAtomically(livePath, livePath),
+      /onto itself/
+    );
+
+    // Atomic restore replaces live DB cleanly
+    const restoredCounts = await restoreDatabaseFileAtomically(backupPath, livePath);
+    assert.deepEqual(restoredCounts, { customerCount: 1, slipCount: 1 });
+
+    // No temp or rollback files left behind
+    const leftovers = fs
+      .readdirSync(directory)
+      .filter((name) => name.endsWith('.tmp') || name.endsWith('.bak'));
+    assert.deepEqual(leftovers, []);
+
+    const reopened = createTailorDatabase(livePath);
+    database = reopened;
+    assert.equal(reopened.listOrders().totalCount, 1);
+    assert.equal(reopened.searchSlips('Backup Owner').items[0]?.slip_no, '9101');
+    assert.equal(reopened.searchSlips('Later Entry').totalCount, 0);
+  } finally {
+    database?.close();
+    database = undefined;
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('computes pure-numeric next slip numbers and supports cross-field searches', () => {
+  const db = createTailorDatabase(':memory:');
+  database = db;
+
+  db.createSlip({
+    slip_no: '3098',
+    customer: { full_name: 'Ali Raza', phone: '0300-4455667', address: 'Main Bazaar' },
+    order: { order_date: '2026-12-18', stitching_details: 'ہاف بین', total_amount: 3000, advance_paid: 500 },
+    measurements: EMPTY_MEASUREMENTS,
+  });
+  db.createSlip({
+    slip_no: '9999-A',
+    customer: { full_name: 'Bilal Khan', phone: '0321-7788990', address: 'Saddar' },
+    order: { order_date: '2026-12-18', stitching_details: 'فل بین', total_amount: 3200, advance_paid: 1000 },
+    measurements: EMPTY_MEASUREMENTS,
+  });
+
+  // Alphanumeric slip "9999-A" must not jump next numeric slip to 10000
+  assert.equal(db.getNextSlipNo(), '3099');
+
+  // Cross-field searches (name + slip_no, name + phone digits, name + Urdu stitching note)
+  assert.equal(db.searchSlips('Ali 3098').items[0]?.slip_no, '3098');
+  assert.equal(db.searchSlips('Ali 3098').totalCount, 1);
+  assert.equal(db.searchSlips('Ali 667').items[0]?.slip_no, '3098');
+  assert.equal(db.searchSlips('Bilal فل').items[0]?.slip_no, '9999-A');
+  assert.equal(db.searchSlips('9999-A').items[0]?.slip_no, '9999-A');
+});
+
+test('preserves customer address when creating repeat slips or editing without address field', () => {
+  const db = createTailorDatabase(':memory:');
+  database = db;
+
+  const first = db.createSlip({
+    slip_no: '4001',
+    customer: { full_name: 'Haji Akram', phone: '0300-1122334', address: 'Main Bazaar, Jhang' },
+    order: { order_date: '2026-12-18', total_amount: 3000, advance_paid: 1000 },
+    measurements: EMPTY_MEASUREMENTS,
+  });
+  assert.equal(first.customer.address, 'Main Bazaar, Jhang');
+
+  // Repeat slip omitting address (like SlipWorkspace) must preserve existing address
+  const second = db.createSlip({
+    slip_no: '4002',
+    customer_id: first.customer.id,
+    customer: { full_name: 'Haji Akram', phone: '03001122334' },
+    order: { order_date: '2026-12-18', total_amount: 3500, advance_paid: 500 },
+    measurements: EMPTY_MEASUREMENTS,
+  });
+  assert.equal(second.customer.address, 'Main Bazaar, Jhang');
+
+  // Updating slip omitting address must also preserve existing address
+  const edited = db.updateSlip({
+    order_id: second.order.id,
+    slip_no: '4002',
+    customer: { id: first.customer.id, full_name: 'Haji Muhammad Akram', phone: '03001122334' },
+    order: { order_date: '2026-12-18', total_amount: 3600, advance_paid: 600 },
+    measurements: EMPTY_MEASUREMENTS,
+  });
+  assert.equal(edited.customer.address, 'Main Bazaar, Jhang');
+  assert.equal(db.searchSlips('Jhang').totalCount, 2);
 });
