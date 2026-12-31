@@ -251,6 +251,21 @@ function normalizePage(limit = 50, offset = 0): { limit: number; offset: number 
   };
 }
 
+function assertValidElevenDigitPhone(rawPhone: string): string {
+  const trimmed = rawPhone.trim();
+  if (!trimmed) {
+    throw new Error('Customer phone number is required.');
+  }
+  if (!/^[\d\s-]+$/.test(trimmed)) {
+    throw new Error('Phone number must contain exactly 11 digits (e.g. 0300-1234567).');
+  }
+  const digits = trimmed.replace(/\D/g, '');
+  if (digits.length !== 11) {
+    throw new Error(`Phone number must be exactly 11 digits (received ${digits.length}).`);
+  }
+  return digits;
+}
+
 const REQUIRED_SCHEMA_COLUMNS: Record<string, string[]> = {
   customers: ['id', 'full_name', 'phone', 'address', 'created_at'],
   orders: [
@@ -978,6 +993,7 @@ export function createTailorDatabase(dbPath: string): TailorDatabaseService {
       if (!fullName || !phone) {
         throw new Error('Customer name and phone number are required.');
       }
+      const phoneDigits = assertValidElevenDigitPhone(phone);
 
       const tx = db.transaction(() => {
         let customerId = input.customer_id;
@@ -986,11 +1002,11 @@ export function createTailorDatabase(dbPath: string): TailorDatabaseService {
           if (hasAddress) {
             db.prepare(
               `UPDATE customers SET full_name = ?, phone = ?, phone_digits = ?, address = ? WHERE id = ?`
-            ).run(fullName, phone, phone.replace(/\D/g, ''), address, customerId);
+            ).run(fullName, phone, phoneDigits, address, customerId);
           } else {
             db.prepare(
               `UPDATE customers SET full_name = ?, phone = ?, phone_digits = ? WHERE id = ?`
-            ).run(fullName, phone, phone.replace(/\D/g, ''), customerId);
+            ).run(fullName, phone, phoneDigits, customerId);
           }
           syncFtsForCustomer(customerId);
         } else {
@@ -998,7 +1014,7 @@ export function createTailorDatabase(dbPath: string): TailorDatabaseService {
             .prepare(
               `INSERT INTO customers (full_name, phone, phone_digits, address) VALUES (?, ?, ?, ?)`
             )
-            .run(fullName, phone, phone.replace(/\D/g, ''), address);
+            .run(fullName, phone, phoneDigits, address);
           customerId = Number(custRes.lastInsertRowid);
           syncCustomerSearch(customerId);
         }
@@ -1069,15 +1085,22 @@ export function createTailorDatabase(dbPath: string): TailorDatabaseService {
         throw new Error(`Slip #${slipNo} is already assigned to another order.`);
       }
 
+      const fullName = input.customer.full_name.trim();
+      const phone = input.customer.phone.trim();
+      if (!fullName || !phone) {
+        throw new Error('Customer name and phone number are required.');
+      }
+      const phoneDigits = assertValidElevenDigitPhone(phone);
+
       const hasAddress = input.customer.address !== undefined;
       const tx = db.transaction(() => {
         if (hasAddress) {
           db.prepare(
             `UPDATE customers SET full_name = ?, phone = ?, phone_digits = ?, address = ? WHERE id = ?`
           ).run(
-            input.customer.full_name.trim(),
-            input.customer.phone.trim(),
-            input.customer.phone.replace(/\D/g, ''),
+            fullName,
+            phone,
+            phoneDigits,
             (input.customer.address ?? '').trim(),
             input.customer.id
           );
@@ -1085,9 +1108,9 @@ export function createTailorDatabase(dbPath: string): TailorDatabaseService {
           db.prepare(
             `UPDATE customers SET full_name = ?, phone = ?, phone_digits = ? WHERE id = ?`
           ).run(
-            input.customer.full_name.trim(),
-            input.customer.phone.trim(),
-            input.customer.phone.replace(/\D/g, ''),
+            fullName,
+            phone,
+            phoneDigits,
             input.customer.id
           );
         }
@@ -1358,6 +1381,7 @@ export function createTailorDatabase(dbPath: string): TailorDatabaseService {
       if (!fullName || !phone) {
         throw new Error('Name and phone are required.');
       }
+      const phoneDigits = assertValidElevenDigitPhone(phone);
 
       if (cust.id) {
         const hasAddress = cust.address !== undefined;
@@ -1365,11 +1389,11 @@ export function createTailorDatabase(dbPath: string): TailorDatabaseService {
           if (hasAddress) {
             db.prepare(
               `UPDATE customers SET full_name = ?, phone = ?, phone_digits = ?, address = ? WHERE id = ?`
-            ).run(fullName, phone, phone.replace(/\D/g, ''), address, cust.id);
+            ).run(fullName, phone, phoneDigits, address, cust.id);
           } else {
             db.prepare(
               `UPDATE customers SET full_name = ?, phone = ?, phone_digits = ? WHERE id = ?`
-            ).run(fullName, phone, phone.replace(/\D/g, ''), cust.id);
+            ).run(fullName, phone, phoneDigits, cust.id);
           }
           syncFtsForCustomer(cust.id!);
         });
@@ -1381,7 +1405,7 @@ export function createTailorDatabase(dbPath: string): TailorDatabaseService {
           .prepare(
             `INSERT INTO customers (full_name, phone, phone_digits, address) VALUES (?, ?, ?, ?)`
           )
-          .run(fullName, phone, phone.replace(/\D/g, ''), address);
+          .run(fullName, phone, phoneDigits, address);
         const customerId = Number(res.lastInsertRowid);
         syncCustomerSearch(customerId);
         markMutated();

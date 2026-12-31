@@ -76,10 +76,15 @@ function isValidMeasurementValue(value: string): boolean {
   return /^\d+(\.\d+)?(\s+\d+\/\d+)?[¼½¾]?$/.test(trimmed);
 }
 
+function getPhoneDigits(value: string): string {
+  return value.replace(/\D/g, '');
+}
+
 function isValidPhoneDigits(value: string): boolean {
   const trimmed = value.trim();
   if (!trimmed) return false;
-  return /^[\d\s+-]+$/.test(trimmed) && /\d/.test(trimmed);
+  if (!/^[\d\s-]+$/.test(trimmed)) return false;
+  return getPhoneDigits(trimmed).length === 11;
 }
 
 interface SlipWorkspaceProps {
@@ -122,6 +127,7 @@ export function SlipWorkspace({
   const [showPreview, setShowPreview] = useState(false);
   const [dualCopyPrint, setDualCopyPrint] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [showValidationErrors, setShowValidationErrors] = useState(false);
 
   const nameInputRef = useRef<HTMLInputElement>(null);
   const phoneInputRef = useRef<HTMLInputElement>(null);
@@ -131,6 +137,7 @@ export function SlipWorkspace({
 
   useEffect(() => {
     setPhoneDuplicate(null);
+    setShowValidationErrors(false);
 
     if (mode === 'edit' && initialSlip) {
       setSlipNo(initialSlip.order.slip_no);
@@ -402,6 +409,7 @@ export function SlipWorkspace({
     setPreviousMeasurements(null);
     setPhoneDuplicate(null);
     setShowPreview(false);
+    setShowValidationErrors(false);
     try {
       const next = await tailorApi.getNextSlipNo();
       setSlipNo(next);
@@ -411,18 +419,50 @@ export function SlipWorkspace({
     setTimeout(() => nameInputRef.current?.focus(), 40);
   }
 
-  async function handleSave(andPrint = false): Promise<SlipRecord | null> {
-    if (saving) return null;
+  function validateSlipForm(): boolean {
+    const focusLater = (fn: () => void) => {
+      if (showPreview) {
+        setShowPreview(false);
+        setTimeout(fn, 40);
+      } else {
+        fn();
+      }
+    };
+
     if (!fullName.trim()) {
+      setShowValidationErrors(true);
       toast.error("Please enter the customer's name.");
-      nameInputRef.current?.focus();
-      return null;
+      focusLater(() => nameInputRef.current?.focus());
+      return false;
     }
 
     if (!isValidPhoneDigits(phone)) {
-      toast.error('Please enter a valid phone number (like 0300-1234567 or 03001234567).');
-      phoneInputRef.current?.focus();
-      return null;
+      setShowValidationErrors(true);
+      const trimmedPhone = phone.trim();
+      if (trimmedPhone && !/^[\d\s-]+$/.test(trimmedPhone)) {
+        toast.error('Phone number must contain digits only (11 digits, e.g. 0300-1234567).');
+      } else {
+        const count = getPhoneDigits(phone).length;
+        toast.error(
+          `Phone number must be exactly 11 digits (currently ${count}/11) — فون نمبر 11 ہندسوں کا ہونا چاہیے`
+        );
+      }
+      focusLater(() => phoneInputRef.current?.focus());
+      return false;
+    }
+
+    const emptyIndex = MEASUREMENT_SPECS.findIndex((spec) => !measurements[spec.key].trim());
+    if (emptyIndex !== -1) {
+      const missingSpec = MEASUREMENT_SPECS[emptyIndex];
+      setShowValidationErrors(true);
+      toast.error(
+        `Please enter ${missingSpec.en} (${missingSpec.ur}) — تمام پیمائشیں مکمل کریں`
+      );
+      focusLater(() => {
+        measurementInputRefs.current[emptyIndex]?.focus();
+        measurementInputRefs.current[emptyIndex]?.select();
+      });
+      return false;
     }
 
     const invalidIndex = MEASUREMENT_SPECS.findIndex(
@@ -430,13 +470,23 @@ export function SlipWorkspace({
     );
     if (invalidIndex !== -1) {
       const badSpec = MEASUREMENT_SPECS[invalidIndex];
+      setShowValidationErrors(true);
       toast.error(`Please enter numbers only in ${badSpec.en} (${badSpec.ur}) — صرف نمبر لکھیں`);
-      measurementInputRefs.current[invalidIndex]?.focus();
-      measurementInputRefs.current[invalidIndex]?.select();
-      return null;
+      focusLater(() => {
+        measurementInputRefs.current[invalidIndex]?.focus();
+        measurementInputRefs.current[invalidIndex]?.select();
+      });
+      return false;
     }
 
-    const cleanPhone = phone.replace(/\D/g, '');
+    return true;
+  }
+
+  async function handleSave(andPrint = false): Promise<SlipRecord | null> {
+    if (saving) return null;
+    if (!validateSlipForm()) return null;
+
+    const cleanPhone = getPhoneDigits(phone);
 
     setSaving(true);
     try {
@@ -520,6 +570,7 @@ export function SlipWorkspace({
 
   async function handleSavePdf() {
     if (saving) return;
+    if (!validateSlipForm()) return;
     try {
       const res = await tailorApi.savePdf({
         slipNo: slipNo.trim() || 'Slip',
@@ -636,10 +687,10 @@ export function SlipWorkspace({
             type="button"
             onClick={() => setShowPreview((v) => !v)}
             aria-pressed={showPreview}
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md border transition-colors whitespace-nowrap shrink-0 ${
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold rounded-md border transition-colors whitespace-nowrap shrink-0 ${
               showPreview
-                ? 'bg-slate-900 text-white border-slate-900'
-                : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                ? 'bg-sky-700 text-white border-sky-700 hover:bg-sky-800'
+                : 'bg-sky-50 text-sky-800 border-sky-300 hover:bg-sky-100'
             }`}
           >
             {showPreview ? <FileEdit className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
@@ -650,10 +701,10 @@ export function SlipWorkspace({
             type="button"
             onClick={() => setDualCopyPrint((v) => !v)}
             aria-pressed={dualCopyPrint}
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md border transition-colors whitespace-nowrap shrink-0 ${
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold rounded-md border transition-colors whitespace-nowrap shrink-0 ${
               dualCopyPrint
-                ? 'bg-slate-900 text-white border-slate-900'
-                : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                ? 'bg-amber-600 text-white border-amber-600 hover:bg-amber-700'
+                : 'bg-amber-50 text-amber-800 border-amber-300 hover:bg-amber-100'
             }`}
           >
             <Copy className="w-3.5 h-3.5" />
@@ -684,7 +735,7 @@ export function SlipWorkspace({
             type="button"
             onClick={handleSavePdf}
             aria-disabled={saving}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md disabled:opacity-50 transition-colors whitespace-nowrap shrink-0"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-rose-700 hover:bg-rose-800 rounded-md disabled:opacity-50 transition-colors whitespace-nowrap shrink-0"
             title="Save A5 PDF with Slip # and Customer Name"
           >
             <FileDown className="w-3.5 h-3.5" />
@@ -842,7 +893,20 @@ export function SlipWorkspace({
                   htmlFor="form-cust-phone"
                   className="flex items-center justify-between text-xs font-semibold text-slate-700 mb-1"
                 >
-                  <span>Phone *</span>
+                  <span className="inline-flex items-center gap-1.5">
+                    <span>Phone *</span>
+                    <span
+                      className={`font-mono text-[10px] font-semibold tabular-nums ${
+                        isValidPhoneDigits(phone)
+                          ? 'text-emerald-700'
+                          : phone.trim() || showValidationErrors
+                            ? 'text-red-600'
+                            : 'text-slate-400'
+                      }`}
+                    >
+                      {getPhoneDigits(phone).length}/11
+                    </span>
+                  </span>
                   <span className="font-urdu text-[11px] text-slate-500">فون نمبر</span>
                 </label>
                 <input
@@ -853,7 +917,7 @@ export function SlipWorkspace({
                   autoComplete="tel"
                   inputMode="numeric"
                   required
-                  aria-invalid={phone.trim() !== '' && !isValidPhoneDigits(phone)}
+                  aria-invalid={(phone.trim() !== '' || showValidationErrors) && !isValidPhoneDigits(phone)}
                   value={phone}
                   onChange={(e) => setPhone(e.target.value)}
                   onKeyDown={(e) => {
@@ -865,7 +929,7 @@ export function SlipWorkspace({
                   }}
                   placeholder="03070000000"
                   className={`w-full px-2.5 py-1.5 text-sm font-mono font-semibold text-slate-950 rounded-md focus:outline-none tabular-nums border ${
-                    phone.trim() && !isValidPhoneDigits(phone)
+                    (phone.trim() || showValidationErrors) && !isValidPhoneDigits(phone)
                       ? 'border-red-500 bg-red-50 focus:ring-2 focus:ring-red-500'
                       : 'bg-slate-50 border-slate-300 focus:bg-white focus:ring-2 focus:ring-emerald-700'
                   }`}
@@ -905,7 +969,9 @@ export function SlipWorkspace({
 
             <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2.5">
               {MEASUREMENT_SPECS.map((spec, idx) => {
-                const isInvalid = !isValidMeasurementValue(measurements[spec.key]);
+                const value = measurements[spec.key];
+                const isEmptyError = showValidationErrors && !value.trim();
+                const isInvalid = !isValidMeasurementValue(value) || isEmptyError;
                 return (
                   <div
                     key={spec.key}
