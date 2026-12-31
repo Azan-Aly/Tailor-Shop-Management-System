@@ -1,15 +1,28 @@
 import { useEffect, useState } from 'react';
-import { ChevronLeft, ChevronRight, FilePlus2, Phone, Search, Trash2, User } from 'lucide-react';
+import {
+  ChevronLeft,
+  ChevronRight,
+  FileDown,
+  FilePlus2,
+  Phone,
+  Search,
+  Trash2,
+  User,
+} from 'lucide-react';
 import { toast } from 'sonner';
 import { tailorApi } from '../lib/api';
+import { SlipPrintView } from './SlipPrintView';
 import {
   MEASUREMENT_SPECS,
   type Customer,
   type CustomerHistory,
   type MeasurementFields,
+  type ShopSettings,
+  type SlipRecord,
 } from '../types/tailor';
 
 interface CustomersDirectoryProps {
+  settings: ShopSettings;
   onOpenSlip: (orderId: number) => void;
   onCreateSlipForCustomer: (
     customer: Customer,
@@ -19,6 +32,7 @@ interface CustomersDirectoryProps {
 }
 
 export function CustomersDirectory({
+  settings,
   onOpenSlip,
   onCreateSlipForCustomer,
   onCustomerDeleted,
@@ -31,7 +45,9 @@ export function CustomersDirectory({
   const [customers, setCustomers] = useState<Customer[]>([]);
   const [loading, setLoading] = useState(true);
   const [selectedHistory, setSelectedHistory] = useState<CustomerHistory | null>(null);
+  const [latestSlip, setLatestSlip] = useState<SlipRecord | null>(null);
   const [historyLoading, setHistoryLoading] = useState(false);
+  const [savingPdf, setSavingPdf] = useState(false);
   const [deleting, setDeleting] = useState(false);
 
   useEffect(() => {
@@ -67,10 +83,37 @@ export function CustomersDirectory({
     try {
       const history = await tailorApi.getCustomerHistory(customerId, 25, requestedPage * 25);
       setSelectedHistory(history);
+      if (requestedPage === 0) {
+        setLatestSlip(history?.orders[0] ?? null);
+      }
     } catch (cause) {
       toast.error(cause instanceof Error ? cause.message : 'Unable to load customer history.');
     } finally {
       setHistoryLoading(false);
+    }
+  }
+
+  async function handleSaveLatestPdf() {
+    if (savingPdf || !selectedHistory) return;
+    if (!latestSlip) {
+      toast.error('No saved slip available to export as PDF for this customer.');
+      return;
+    }
+    setSavingPdf(true);
+    try {
+      await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      const res = await tailorApi.savePdf({
+        slipNo: latestSlip.order.slip_no,
+        customerName: latestSlip.customer.full_name,
+      });
+      if (res.pdfPath) {
+        const fileName = res.pdfPath.split(/[\\/]/).pop() ?? 'PDF';
+        toast.success(`Saved ${fileName}`);
+      }
+    } catch (cause) {
+      toast.error(cause instanceof Error ? cause.message : 'Unable to save PDF.');
+    } finally {
+      setSavingPdf(false);
     }
   }
 
@@ -82,6 +125,7 @@ export function CustomersDirectory({
       setCustomers((prev) => prev.filter((c) => c.id !== customerId));
       setTotalCount((prev) => Math.max(0, prev - 1));
       setSelectedHistory(null);
+      setLatestSlip(null);
       toast.success(`Deleted ${customerName}`);
       onCustomerDeleted?.();
     } catch (cause) {
@@ -112,7 +156,8 @@ export function CustomersDirectory({
   }
 
   return (
-    <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+    <>
+    <div className="no-print grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
       {/* Left: Searchable Customer List */}
       <div className="lg:col-span-7 bg-white border border-slate-200 rounded-lg overflow-hidden">
         <div className="p-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
@@ -151,7 +196,7 @@ export function CustomersDirectory({
             No customers match &ldquo;{query}&rdquo;.
           </div>
         ) : (
-          <div className="divide-y divide-slate-100 max-h-[640px] overflow-y-auto">
+          <div className="divide-y divide-slate-100 max-h-[640px] overflow-y-auto overscroll-contain">
             {customers.map((c) => {
               const isSelected = selectedHistory?.customer.id === c.id;
               return (
@@ -218,7 +263,7 @@ export function CustomersDirectory({
       </div>
 
       {/* Right: Customer Measurement Card & Order History */}
-      <div className="lg:col-span-5 bg-white border border-slate-200 rounded-lg p-5">
+      <div className="lg:col-span-5 bg-white border border-slate-200 rounded-xl p-5">
         {historyLoading ? (
           <div className="py-12 text-center text-xs text-slate-500">
             Loading customer measurements...
@@ -233,18 +278,18 @@ export function CustomersDirectory({
           </div>
         ) : (
           <div className="space-y-5">
-            <div className="flex items-start justify-between gap-3 pb-4 border-b border-slate-200">
+            <div className="space-y-3 pb-4 border-b border-slate-200">
               <div className="min-w-0">
-                <h2 className="font-display text-base font-bold text-slate-900 truncate">
+                <h2 className="font-display text-base font-bold text-slate-900 truncate text-balance">
                   {selectedHistory.customer.full_name}
                 </h2>
                 <div className="flex items-center gap-2 text-xs text-slate-600 mt-1 font-mono tabular-nums">
-                  <Phone className="w-3.5 h-3.5 text-slate-400" />
+                  <Phone className="w-3.5 h-3.5 text-slate-400 shrink-0" strokeWidth={1.5} />
                   <span>{selectedHistory.customer.phone}</span>
                 </div>
               </div>
 
-              <div className="flex items-center justify-end gap-2 shrink-0">
+              <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
                   onClick={() =>
@@ -253,19 +298,34 @@ export function CustomersDirectory({
                       selectedHistory.latestMeasurements
                     )
                   }
-                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-white bg-emerald-800 hover:bg-emerald-900 rounded-md whitespace-nowrap"
+                  className="inline-flex items-center gap-1.5 pl-2.5 pr-3 py-2 text-xs font-semibold text-white bg-emerald-800 hover:bg-emerald-900 rounded-lg whitespace-nowrap active:scale-[0.96] transition-[background-color,transform] duration-150 ease-out"
                 >
-                  <FilePlus2 className="w-3.5 h-3.5" />
+                  <FilePlus2 className="w-3.5 h-3.5 shrink-0" strokeWidth={2} />
                   <span>New Slip (Reuse Fit)</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleSaveLatestPdf}
+                  disabled={!latestSlip || savingPdf}
+                  title={
+                    latestSlip
+                      ? `Save Slip #${latestSlip.order.slip_no} as A5 PDF`
+                      : 'No saved slip available to export'
+                  }
+                  className="inline-flex items-center gap-1.5 pl-2.5 pr-3 py-2 text-xs font-semibold text-white bg-rose-700 hover:bg-rose-800 rounded-lg whitespace-nowrap disabled:opacity-50 disabled:cursor-not-allowed active:scale-[0.96] transition-[background-color,transform] duration-150 ease-out"
+                >
+                  <FileDown className="w-3.5 h-3.5 shrink-0" strokeWidth={2} />
+                  <span>{savingPdf ? 'Saving PDF...' : 'Save PDF'}</span>
                 </button>
 
                 <button
                   type="button"
                   onClick={promptDeleteCustomer}
                   disabled={deleting}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-red-700 hover:text-red-900 bg-white hover:bg-red-50 border border-red-200 rounded-md whitespace-nowrap disabled:opacity-50"
+                  className="inline-flex items-center gap-1.5 pl-2.5 pr-3 py-2 text-xs font-medium text-red-700 hover:text-red-900 bg-white hover:bg-red-50 border border-red-200 rounded-lg whitespace-nowrap disabled:opacity-50 disabled:cursor-not-allowed active:scale-[0.96] transition-[background-color,border-color,color,transform] duration-150 ease-out ml-auto"
                 >
-                  <Trash2 className="w-3.5 h-3.5" />
+                  <Trash2 className="w-3.5 h-3.5 shrink-0" strokeWidth={1.75} />
                   <span>{deleting ? 'Deleting...' : 'Delete'}</span>
                 </button>
               </div>
@@ -374,5 +434,26 @@ export function CustomersDirectory({
         )}
       </div>
     </div>
+
+    {latestSlip && (
+      <div className="hidden print:block">
+        <SlipPrintView
+          slipNo={latestSlip.order.slip_no}
+          orderDate={latestSlip.order.order_date}
+          returnDate={latestSlip.order.return_date}
+          customerName={latestSlip.customer.full_name}
+          customerPhone={latestSlip.customer.phone}
+          customerAddress={latestSlip.customer.address}
+          stitchingDetails={latestSlip.order.stitching_details}
+          totalAmount={latestSlip.order.total_amount}
+          advancePaid={latestSlip.order.advance_paid}
+          measurements={latestSlip.measurements}
+          settings={settings}
+          dualCopy={false}
+          interactive={false}
+        />
+      </div>
+    )}
+    </>
   );
 }

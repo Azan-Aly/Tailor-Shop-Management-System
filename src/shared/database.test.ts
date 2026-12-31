@@ -567,3 +567,72 @@ test('preserves customer address when creating repeat slips or editing without a
   assert.equal(edited.customer.address, 'Main Bazaar, Jhang');
   assert.equal(db.searchSlips('Jhang').totalCount, 2);
 });
+
+test('enforces exactly 11 digits on customer phone numbers across create, update, and upsert', () => {
+  const db = createTailorDatabase(':memory:');
+  database = db;
+
+  // Less than 11 digits -> rejected
+  assert.throws(
+    () =>
+      db.createSlip({
+        slip_no: '5001',
+        customer: { full_name: 'Short Phone', phone: '0300123456' },
+        order: { order_date: '2026-12-31', total_amount: 2000, advance_paid: 0 },
+        measurements: EMPTY_MEASUREMENTS,
+      }),
+    /exactly 11 digits/
+  );
+
+  // Greater than 11 digits -> rejected
+  assert.throws(
+    () =>
+      db.createSlip({
+        slip_no: '5002',
+        customer: { full_name: 'Long Phone', phone: '030012345678' },
+        order: { order_date: '2026-12-31', total_amount: 2000, advance_paid: 0 },
+        measurements: EMPTY_MEASUREMENTS,
+      }),
+    /exactly 11 digits/
+  );
+
+  // Non-digit characters other than space/hyphen -> rejected
+  assert.throws(
+    () =>
+      db.createSlip({
+        slip_no: '5003',
+        customer: { full_name: 'Alpha Phone', phone: '0300-123456a' },
+        order: { order_date: '2026-12-31', total_amount: 2000, advance_paid: 0 },
+        measurements: EMPTY_MEASUREMENTS,
+      }),
+    /exactly 11 digits/
+  );
+
+  // Formatted 11-digit phone -> accepted
+  const valid = db.createSlip({
+    slip_no: '5004',
+    customer: { full_name: 'Valid Phone', phone: '0300-123 4567' },
+    order: { order_date: '2026-12-31', total_amount: 2500, advance_paid: 500 },
+    measurements: EMPTY_MEASUREMENTS,
+  });
+  assert.equal(valid.order.slip_no, '5004');
+
+  // updateSlip with invalid phone length -> rejected
+  assert.throws(
+    () =>
+      db.updateSlip({
+        order_id: valid.order.id,
+        slip_no: '5004',
+        customer: { id: valid.customer.id, full_name: 'Valid Phone', phone: '030012345' },
+        order: { order_date: '2026-12-31', total_amount: 2500, advance_paid: 500 },
+        measurements: EMPTY_MEASUREMENTS,
+      }),
+    /exactly 11 digits/
+  );
+
+  // upsertCustomer with invalid phone length -> rejected
+  assert.throws(
+    () => db.upsertCustomer({ full_name: 'Bad Upsert', phone: '0300123456789' }),
+    /exactly 11 digits/
+  );
+});

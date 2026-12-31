@@ -535,6 +535,7 @@ export default function App() {
 
           {view === 'customers' && (
             <CustomersDirectory
+              settings={settings}
               onOpenSlip={(orderId) => handleOpenSlip(orderId)}
               onCreateSlipForCustomer={handleCreateSlipForCustomer}
               onCustomerDeleted={fetchOrders}
