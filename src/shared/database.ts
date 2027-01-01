@@ -251,6 +251,17 @@ function normalizePage(limit = 50, offset = 0): { limit: number; offset: number 
   };
 }
 
+function assertValidCustomerName(rawName: string): string {
+  const trimmed = rawName.trim();
+  if (!trimmed) {
+    throw new Error('Customer name is required.');
+  }
+  if (!/\p{L}/u.test(trimmed) || !/^[\p{L}\p{M}\s.'/\-\u200C]+$/u.test(trimmed)) {
+    throw new Error('Customer name must contain letters only (no numbers or symbols).');
+  }
+  return trimmed;
+}
+
 function assertValidElevenDigitPhone(rawPhone: string): string {
   const trimmed = rawPhone.trim();
   if (!trimmed) {
@@ -985,12 +996,12 @@ export function createTailorDatabase(dbPath: string): TailorDatabaseService {
         throw new Error(`Slip #${slipNo} already exists. Please use a unique slip number.`);
       }
 
-      const fullName = input.customer.full_name.trim();
+      const fullName = assertValidCustomerName(input.customer.full_name);
       const phone = input.customer.phone.trim();
       const hasAddress = input.customer.address !== undefined;
       const address = (input.customer.address ?? '').trim();
 
-      if (!fullName || !phone) {
+      if (!phone) {
         throw new Error('Customer name and phone number are required.');
       }
       const phoneDigits = assertValidElevenDigitPhone(phone);
@@ -1085,9 +1096,9 @@ export function createTailorDatabase(dbPath: string): TailorDatabaseService {
         throw new Error(`Slip #${slipNo} is already assigned to another order.`);
       }
 
-      const fullName = input.customer.full_name.trim();
+      const fullName = assertValidCustomerName(input.customer.full_name);
       const phone = input.customer.phone.trim();
-      if (!fullName || !phone) {
+      if (!phone) {
         throw new Error('Customer name and phone number are required.');
       }
       const phoneDigits = assertValidElevenDigitPhone(phone);
@@ -1375,10 +1386,10 @@ export function createTailorDatabase(dbPath: string): TailorDatabaseService {
     },
 
     upsertCustomer(cust: { id?: number; full_name: string; phone: string; address?: string }): Customer {
-      const fullName = cust.full_name.trim();
+      const fullName = assertValidCustomerName(cust.full_name);
       const phone = cust.phone.trim();
       const address = (cust.address ?? '').trim();
-      if (!fullName || !phone) {
+      if (!phone) {
         throw new Error('Name and phone are required.');
       }
       const phoneDigits = assertValidElevenDigitPhone(phone);

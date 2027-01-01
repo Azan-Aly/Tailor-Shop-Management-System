@@ -47,7 +47,7 @@ export interface SlipPrintViewProps {
 
 function formatPKR(value: number | string): string {
   const num = typeof value === 'number' ? value : parseFloat(String(value)) || 0;
-  return num.toLocaleString('en-PK');
+  return num.toLocaleString('en-PK', { maximumFractionDigits: 4 });
 }
 
 function formatDateDisplay(value: string): string {
@@ -99,7 +99,7 @@ export function PhysicalSlipSheet({
 }: SlipPrintViewProps & { copyLabel?: string }) {
   const totalNum = typeof totalAmount === 'number' ? totalAmount : parseFloat(String(totalAmount)) || 0;
   const advNum = typeof advancePaid === 'number' ? advancePaid : parseFloat(String(advancePaid)) || 0;
-  const balanceNum = Math.max(totalNum - advNum, 0);
+  const balanceNum = Math.round(Math.max(totalNum - advNum, 0) * 1e6) / 1e6;
 
   return (
     <div className="print-slip-sheet bg-white text-[#28316D] border border-slate-300 shadow-sm px-4 py-3.5 w-full max-w-[560px] mx-auto select-text flex flex-col">
@@ -460,7 +460,8 @@ export function PhysicalSlipSheet({
                       aria-label="Total amount"
                       type="number"
                       min="0"
-                      step="50"
+                      step="any"
+                      inputMode="decimal"
                       value={totalAmount}
                       onChange={(e) => handlers.onTotalAmountChange(e.target.value)}
                       className="no-print w-full mt-0.5 text-right font-mono text-sm font-bold text-slate-950 bg-transparent focus:outline-none focus:bg-slate-50 tabular-nums"
@@ -490,7 +491,8 @@ export function PhysicalSlipSheet({
                       aria-label="Advance paid"
                       type="number"
                       min="0"
-                      step="50"
+                      step="any"
+                      inputMode="decimal"
                       value={advancePaid}
                       onChange={(e) => handlers.onAdvancePaidChange(e.target.value)}
                       className="no-print w-full mt-0.5 text-right font-mono text-sm font-semibold text-slate-900 bg-transparent focus:outline-none focus:bg-slate-50 tabular-nums"

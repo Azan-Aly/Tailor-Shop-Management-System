@@ -124,13 +124,20 @@ test('rejects invalid backups without changing current register data', () => {
   assert.equal(db.searchSlips('Keep Customer').totalCount, 1);
 });
 
+function alphaSuffix(num: number): string {
+  return String(num)
+    .split('')
+    .map((digit) => String.fromCharCode(65 + Number(digit)))
+    .join('');
+}
+
 test('searches and pages through more than one thousand customer records', () => {
   database = createTailorDatabase(':memory:');
   for (let index = 0; index < 1205; index += 1) {
     database.createSlip({
       slip_no: String(8000 + index),
       customer: {
-        full_name: `Customer ${index}`,
+        full_name: `Customer ${alphaSuffix(index)}`,
         phone: `0300-${String(index).padStart(7, '0')}`,
       },
       order: {
@@ -145,7 +152,7 @@ test('searches and pages through more than one thousand customer records', () =>
   const customerPage = database.listCustomers('', 50, 1000);
   assert.equal(customerPage.items.length, 50);
   assert.equal(customerPage.hasMore, true);
-  assert.equal(database.listCustomers('Customer 1204').items[0]?.full_name, 'Customer 1204');
+  assert.equal(database.listCustomers('Customer BCAE').items[0]?.full_name, 'Customer BCAE');
   assert.equal(database.searchSlips('1204').items[0]?.phone, '0300-0001204');
 });
 
@@ -634,5 +641,79 @@ test('enforces exactly 11 digits on customer phone numbers across create, update
   assert.throws(
     () => db.upsertCustomer({ full_name: 'Bad Upsert', phone: '0300123456789' }),
     /exactly 11 digits/
+  );
+});
+
+test('enforces text-only customer names and stores float measurements and billing', () => {
+  const db = createTailorDatabase(':memory:');
+  database = db;
+
+  const invalidNames = ['Ali 123', 'علی ۱۲۳', 'Ali@Shop', '---'];
+  for (const badName of invalidNames) {
+    assert.throws(
+      () =>
+        db.createSlip({
+          slip_no: '6001',
+          customer: { full_name: badName, phone: '03001234567' },
+          order: { order_date: '2027-01-01', total_amount: 0, advance_paid: 0 },
+          measurements: EMPTY_MEASUREMENTS,
+        }),
+      /letters only/
+    );
+    assert.throws(
+      () => db.upsertCustomer({ full_name: badName, phone: '03001234567' }),
+      /letters only/
+    );
+  }
+
+  const first = db.createSlip({
+    slip_no: '6002',
+    customer: { full_name: 'M. Ali-Khan', phone: '03001234567' },
+    order: { order_date: '2027-01-01', total_amount: 3250.5, advance_paid: 1000.25 },
+    measurements: {
+      ...EMPTY_MEASUREMENTS,
+      lambai: '41.5',
+      bazu: '0.5',
+      teera: '18.75',
+      paincha: '7.25',
+    },
+  });
+  const loaded = db.getSlip(first.order.id);
+  assert.equal(loaded?.customer.full_name, 'M. Ali-Khan');
+  assert.equal(loaded?.order.total_amount, 3250.5);
+  assert.equal(loaded?.order.advance_paid, 1000.25);
+  assert.equal(loaded?.measurements.lambai, '41.5');
+  assert.equal(loaded?.measurements.bazu, '0.5');
+  assert.equal(loaded?.measurements.teera, '18.75');
+  assert.equal(loaded?.measurements.paincha, '7.25');
+
+  // Urdu and bilingual slash names accepted
+  const urdu = db.createSlip({
+    slip_no: '6003',
+    customer: { full_name: 'حاجی محمد اکرم', phone: '03001234568' },
+    order: { order_date: '2027-01-01', total_amount: 0, advance_paid: 0 },
+    measurements: EMPTY_MEASUREMENTS,
+  });
+  assert.equal(urdu.customer.full_name, 'حاجی محمد اکرم');
+
+  const bilingual = db.createSlip({
+    slip_no: '6004',
+    customer: { full_name: 'Tariq Mahmood / طارق محمود', phone: '03001234569' },
+    order: { order_date: '2027-01-01', total_amount: 0, advance_paid: 0 },
+    measurements: EMPTY_MEASUREMENTS,
+  });
+  assert.equal(bilingual.customer.full_name, 'Tariq Mahmood / طارق محمود');
+
+  // updateSlip rejects invalid names
+  assert.throws(
+    () =>
+      db.updateSlip({
+        order_id: first.order.id,
+        slip_no: '6002',
+        customer: { id: first.customer.id, full_name: 'Ali 99', phone: '03001234567' },
+        order: { order_date: '2027-01-01', total_amount: 3250.5, advance_paid: 1000.25 },
+        measurements: EMPTY_MEASUREMENTS,
+      }),
+    /letters only/
   );
 });
