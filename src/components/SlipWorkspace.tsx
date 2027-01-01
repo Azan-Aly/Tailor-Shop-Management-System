@@ -69,13 +69,42 @@ function defaultReturnISO(): string {
 }
 
 function formatPKR(value: number): string {
-  return value.toLocaleString('en-PK');
+  return value.toLocaleString('en-PK', { maximumFractionDigits: 4 });
+}
+
+function isValidCustomerName(value: string): boolean {
+  const trimmed = value.trim();
+  if (!trimmed) return false;
+  return /\p{L}/u.test(trimmed) && /^[\p{L}\p{M}\s.'/\-\u200C]+$/u.test(trimmed);
 }
 
 function isValidMeasurementValue(value: string): boolean {
   const trimmed = value.trim();
   if (!trimmed) return true;
-  return /^\d+(\.\d+)?(\s+\d+\/\d+)?[¼½¾]?$/.test(trimmed);
+  return (
+    /^(?:\d+(?:\.\d*)?|\.\d+)$/.test(trimmed) ||
+    /^(?:\d+\s+)?\d+\/\d+$/.test(trimmed) ||
+    /^\d+[¼½¾]$/.test(trimmed)
+  );
+}
+
+function isPartiallyValidMeasurementValue(value: string): boolean {
+  const trimmed = value.trim();
+  if (!trimmed) return true;
+  if (isValidMeasurementValue(trimmed)) return true;
+  return (
+    /^\.$/.test(trimmed) ||
+    /^\d+\s+$/.test(trimmed) ||
+    /^\d+\s+\d+\/?$/.test(trimmed) ||
+    /^\d+\/$/.test(trimmed)
+  );
+}
+
+function normalizeMeasurementValue(value: string): string {
+  const trimmed = value.trim();
+  if (/^\.\d+$/.test(trimmed)) return `0${trimmed}`;
+  if (/^\d+\.$/.test(trimmed)) return trimmed.slice(0, -1);
+  return trimmed;
 }
 
 function getPhoneDigits(value: string): string {
@@ -130,6 +159,9 @@ export function SlipWorkspace({
   const [dualCopyPrint, setDualCopyPrint] = useState(false);
   const [saving, setSaving] = useState(false);
   const [showValidationErrors, setShowValidationErrors] = useState(false);
+  const [focusedMeasurementKey, setFocusedMeasurementKey] = useState<
+    keyof MeasurementFields | null
+  >(null);
 
   const nameInputRef = useRef<HTMLInputElement>(null);
   const phoneInputRef = useRef<HTMLInputElement>(null);
@@ -438,6 +470,13 @@ export function SlipWorkspace({
       return false;
     }
 
+    if (!isValidCustomerName(fullName)) {
+      setShowValidationErrors(true);
+      toast.error('Customer name must contain letters only — نام میں صرف حروف لکھیں');
+      focusLater(() => nameInputRef.current?.focus());
+      return false;
+    }
+
     if (!isValidPhoneDigits(phone)) {
       setShowValidationErrors(true);
       const trimmedPhone = phone.trim();
@@ -481,6 +520,24 @@ export function SlipWorkspace({
       return false;
     }
 
+    if (totalAmount.trim() !== '') {
+      const totalVal = Number(totalAmount);
+      if (!Number.isFinite(totalVal) || totalVal < 0) {
+        setShowValidationErrors(true);
+        toast.error('Total amount cannot be negative.');
+        return false;
+      }
+    }
+
+    if (advancePaid.trim() !== '') {
+      const advVal = Number(advancePaid);
+      if (!Number.isFinite(advVal) || advVal < 0) {
+        setShowValidationErrors(true);
+        toast.error('Advance paid cannot be negative.');
+        return false;
+      }
+    }
+
     return true;
   }
 
@@ -489,6 +546,21 @@ export function SlipWorkspace({
     if (!validateSlipForm()) return null;
 
     const cleanPhone = getPhoneDigits(phone);
+    const normalizedMeasurements: MeasurementFields = {
+      lambai: normalizeMeasurementValue(measurements.lambai),
+      bazu: normalizeMeasurementValue(measurements.bazu),
+      teera: normalizeMeasurementValue(measurements.teera),
+      gala: normalizeMeasurementValue(measurements.gala),
+      chhati: normalizeMeasurementValue(measurements.chhati),
+      kamar: normalizeMeasurementValue(measurements.kamar),
+      half_chhati: normalizeMeasurementValue(measurements.half_chhati),
+      half_kamar: normalizeMeasurementValue(measurements.half_kamar),
+      ghera: normalizeMeasurementValue(measurements.ghera),
+      moda: normalizeMeasurementValue(measurements.moda),
+      shalwar: normalizeMeasurementValue(measurements.shalwar),
+      paincha: normalizeMeasurementValue(measurements.paincha),
+    };
+    setMeasurements(normalizedMeasurements);
 
     setSaving(true);
     try {
@@ -509,7 +581,7 @@ export function SlipWorkspace({
             total_amount: parseFloat(totalAmount) || 0,
             advance_paid: parseFloat(advancePaid) || 0,
           },
-          measurements,
+          measurements: normalizedMeasurements,
         });
       } else {
         result = await tailorApi.createSlip({
@@ -526,7 +598,7 @@ export function SlipWorkspace({
             total_amount: parseFloat(totalAmount) || 0,
             advance_paid: parseFloat(advancePaid) || 0,
           },
-          measurements,
+          measurements: normalizedMeasurements,
         });
       }
 
@@ -637,7 +709,7 @@ export function SlipWorkspace({
 
   const totalNum = parseFloat(totalAmount) || 0;
   const advNum = parseFloat(advancePaid) || 0;
-  const balanceNum = Math.max(totalNum - advNum, 0);
+  const balanceNum = Math.round(Math.max(totalNum - advNum, 0) * 1e6) / 1e6;
 
   return (
     <div className="space-y-3 print:space-y-0">
@@ -834,6 +906,7 @@ export function SlipWorkspace({
                   name="customer-name"
                   autoComplete="name"
                   required
+                  aria-invalid={(fullName.trim() !== '' || showValidationErrors) && !isValidCustomerName(fullName)}
                   value={fullName}
                   onChange={(e) => {
                     setFullName(e.target.value);
@@ -855,7 +928,11 @@ export function SlipWorkspace({
                     }
                   }}
                   placeholder="e.g. Muhammad Akram"
-                  className="w-full px-2.5 py-1.5 text-sm font-medium text-slate-950 bg-slate-50 border border-slate-300 rounded-md focus:outline-none focus:bg-white focus:ring-2 focus:ring-emerald-700"
+                  className={`w-full px-2.5 py-1.5 text-sm font-medium text-slate-950 rounded-md focus:outline-none border ${
+                    (fullName.trim() || showValidationErrors) && !isValidCustomerName(fullName)
+                      ? 'border-red-500 bg-red-50 focus:ring-2 focus:ring-red-500'
+                      : 'bg-slate-50 border-slate-300 focus:bg-white focus:ring-2 focus:ring-emerald-700'
+                  }`}
                 />
 
                 {mode === 'create' &&
@@ -972,8 +1049,11 @@ export function SlipWorkspace({
             <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2.5">
               {MEASUREMENT_SPECS.map((spec, idx) => {
                 const value = measurements[spec.key];
+                const isFocused = focusedMeasurementKey === spec.key;
                 const isEmptyError = showValidationErrors && !value.trim();
-                const isInvalid = !isValidMeasurementValue(value) || isEmptyError;
+                const isInvalid = isFocused
+                  ? !isPartiallyValidMeasurementValue(value)
+                  : !isValidMeasurementValue(value) || isEmptyError;
                 return (
                   <div
                     key={spec.key}
@@ -1003,6 +1083,14 @@ export function SlipWorkspace({
                       type="text"
                       inputMode="decimal"
                       value={measurements[spec.key]}
+                      onFocus={() => setFocusedMeasurementKey(spec.key)}
+                      onBlur={() => {
+                        setFocusedMeasurementKey((curr) => (curr === spec.key ? null : curr));
+                        setMeasurements((prev) => ({
+                          ...prev,
+                          [spec.key]: normalizeMeasurementValue(prev[spec.key]),
+                        }));
+                      }}
                       onChange={(e) =>
                         setMeasurements((prev) => ({ ...prev, [spec.key]: e.target.value }))
                       }
@@ -1086,7 +1174,8 @@ export function SlipWorkspace({
                     id="form-total-amount"
                     type="number"
                     min="0"
-                    step="50"
+                    step="any"
+                    inputMode="decimal"
                     value={totalAmount}
                     onChange={(e) => setTotalAmount(e.target.value)}
                     placeholder="0"
@@ -1106,7 +1195,8 @@ export function SlipWorkspace({
                     id="form-advance-paid"
                     type="number"
                     min="0"
-                    step="50"
+                    step="any"
+                    inputMode="decimal"
                     value={advancePaid}
                     onChange={(e) => setAdvancePaid(e.target.value)}
                     placeholder="0"
